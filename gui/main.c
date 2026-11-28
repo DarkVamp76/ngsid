@@ -2119,17 +2119,16 @@ static void draw_ui_portrait(const vis_t *vs, double t, double dt) {
         else text(M + 16, hy + 14 + tsize, 13, DIM, sub);
         char tb[32];
         mmss(tb, sizeof tb, (double)vs->frames / g_rate);
-        if (g_tune) {                                   /* "1:23" big, " / 3:45" (the length) small behind it */
-            char lb[32]; lb[0] = ' '; lb[1] = '/'; lb[2] = ' '; mmss(lb + 3, sizeof lb - 3, tune_len_ms(g_tune, NULL) / 1000.0);
-            float lw = text_width(lb, 14);
-            text_right(M + aw - 16 - rpad, hy + 22, 14, DIM, lb);
-            text_right(M + aw - 16 - rpad - lw, hy + 10, 28, TXT, tb);
-        } else text_right(M + aw - 16 - rpad, hy + 10, 28, TXT, tb);
+        text_right(M + aw - 16 - rpad, hy + 10, 28, TXT, tb);
         if (tn) {
             char b[48];
             snprintf(b, sizeof b, "%d / %d", tn->song, tn->info.songs);
             text_right(M + aw - 16 - rpad, hy + 44, 13, VC[0], b);
-            if (g_paused) text_right(M + aw - 16 - rpad, hy + 62, 12, VC[2], "PAUSED");
+            {                                           /* the length of the sub tune below, "PAUSED" in front of it */
+                char lb[32]; mmss(lb, sizeof lb, tune_len_ms(g_tune, NULL) / 1000.0);
+                text_right(M + aw - 16 - rpad, hy + 62, 12, DIM, lb);
+                if (g_paused) text_right(M + aw - 16 - rpad - text_width(lb, 12), hy + 62, 12, VC[2], "PAUSED  \xb7  ");
+            }
 #if defined(__APPLE__) && TARGET_OS_IPHONE
             if (!g_duo) draw_airplay_corner(M + aw - 30, hy + hh - 24, 16);     /* (the Duo has it in the wide bar) */
 #endif
@@ -2564,17 +2563,16 @@ static void draw_ui(const vis_t *vs, double t, double dt) {
         char tb[32];
         double sec = (double)vs->frames / g_rate;
         mmss(tb, sizeof tb, sec);
-        if (g_tune) {                                   /* "1:23" big, " / 3:45" (the length) small behind it */
-            char lb[32]; lb[0] = ' '; lb[1] = '/'; lb[2] = ' '; mmss(lb + 3, sizeof lb - 3, tune_len_ms(g_tune, NULL) / 1000.0);
-            float lw = text_width(lb, 18);
-            text_right(ax + aw - 22, hy + 33, 18, DIM, lb);
-            text_right(ax + aw - 22 - lw, hy + 12, 44, TXT, tb);
-        } else text_right(ax + aw - 22, hy + 12, 44, TXT, tb);
+        text_right(ax + aw - 22, hy + 12, 44, TXT, tb);
         if (tn) {
             char sb[48];
             snprintf(sb, sizeof sb, "SONG %d / %d", tn->song, tn->info.songs);
             text_right(ax + aw - 22, hy + 66, 16, VC[0], sb);
-            if (g_paused) text_right(ax + aw - 22, hy + 88, 13, VC[2], "PAUSED");
+            {                                           /* the length of the sub tune below, "PAUSED" in front of it */
+                char lb[32]; mmss(lb, sizeof lb, tune_len_ms(g_tune, NULL) / 1000.0);
+                text_right(ax + aw - 22, hy + 88, 13, DIM, lb);
+                if (g_paused) text_right(ax + aw - 22 - text_width(lb, 13), hy + 88, 13, VC[2], "PAUSED  \xb7  ");
+            }
         }
 #if defined(__APPLE__) && TARGET_OS_IPHONE
         draw_airplay_corner(ax + aw - 160, hy + hh - 30, 16);      /* landscape: left of the SONG / PAUSED lines, bottom right of the header card */

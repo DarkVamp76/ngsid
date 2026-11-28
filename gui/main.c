@@ -302,6 +302,10 @@ typedef struct {
     ngsid *syn[3];          /* synth of each chip (display only) */
     int song, pal;
     int nsid, model[3];     /* chips in use and the model each runs as (6581/8580) */
+    unsigned char md5[16];  /* of the whole file: the key of the HVSC song lengths */
+    int slen_state;         /* 0 = not looked up yet (database still loading), 1 = found, 2 = not in the database */
+    char slen[600];         /* the lengths of the sub tunes, "3:12.500 0:45 ..." */
+    int advanced;           /* the end was reached and the next tune asked for */
 } tune_t;
 
 typedef struct {
@@ -472,6 +476,7 @@ static int tune_load(const char *path, int song, tune_t **out_info) {
     if (!t->buf || fread(t->buf, 1, (size_t)len, f) != (size_t)len) { fclose(f); snprintf(g_error, sizeof g_error, "read error"); tune_free(t); return -1; }
     fclose(f);
     t->len = (size_t)len;
+    hvsc_md5(t->buf, t->len, t->md5);
     int rc = psid_parse(t->buf, (size_t)len, &t->info);
     if (rc) { snprintf(g_error, sizeof g_error, "%s", psid_strerror(rc)); tune_free(t); return -1; }
     if (song < 1 || song > t->info.songs) song = t->info.start_song;
@@ -508,6 +513,23 @@ static int tune_load(const char *path, int song, tune_t **out_info) {
     tune_free(old);
     (void)out_info;
     return t->e ? 0 : -1;
+}
+
+/* ---- song lengths: from the HVSC database, else DEFAULT_LEN_MS; at the end the next tune plays (like the next button) */
+#define DEFAULT_LEN_MS 180000
+static void tune_lookup_len(tune_t *t) {
+    if (!t || t->slen_state) return;
+    int r = hvsc_songlen(t->md5, t->slen, sizeof t->slen);
+    if (r >= 0) t->slen_state = r ? 1 : 2;
+}
+/* length of the playing sub tune in ms; *known = 1 if it comes from the database */
+static int tune_len_ms(tune_t *t, int *known) {
+    if (known) *known = 0;
+    if (!t) return 0;
+    tune_lookup_len(t);
+    int ms = t->slen_state == 1 ? hvsc_songlen_ms(t->slen, t->song) : 0;
+    if (ms > 0) { if (known) *known = 1; return ms; }
+    return DEFAULT_LEN_MS;
 }
 
 /* ================================================================== playlist */
@@ -866,6 +888,16 @@ static void step_tune(int delta) {
     if (delta > 0 && cur_song < n) change_song(1);
     else if (delta < 0 && cur_song > 1) change_song(-1);
     else change_file(delta);
+}
+
+/* the end of the sub tune (its HVSC length, else DEFAULT_LEN_MS): on to the next one, as the next button does */
+static void song_end_check(void) {
+    tune_t *t = g_tune;
+    if (!t || !t->e || g_paused || t->advanced || SDL_AtomicGet(&job.state)) return;
+    int ms = tune_len_ms(t, NULL);
+    if (ms <= 0 || (double)g_vis.frames * 1000.0 / g_rate < ms) return;
+    t->advanced = 1;
+    step_tune(1);
 }
 
 /* ================================================================== analysis helpers */
@@ -2087,7 +2119,12 @@ static void draw_ui_portrait(const vis_t *vs, double t, double dt) {
         else text(M + 16, hy + 14 + tsize, 13, DIM, sub);
         char tb[32];
         mmss(tb, sizeof tb, (double)vs->frames / g_rate);
-        text_right(M + aw - 16 - rpad, hy + 10, 28, TXT, tb);
+        if (g_tune) {                                   /* "1:23" big, " / 3:45" (the length) small behind it */
+            char lb[32]; lb[0] = ' '; lb[1] = '/'; lb[2] = ' '; mmss(lb + 3, sizeof lb - 3, tune_len_ms(g_tune, NULL) / 1000.0);
+            float lw = text_width(lb, 14);
+            text_right(M + aw - 16 - rpad, hy + 22, 14, DIM, lb);
+            text_right(M + aw - 16 - rpad - lw, hy + 10, 28, TXT, tb);
+        } else text_right(M + aw - 16 - rpad, hy + 10, 28, TXT, tb);
         if (tn) {
             char b[48];
             snprintf(b, sizeof b, "%d / %d", tn->song, tn->info.songs);
@@ -2527,7 +2564,12 @@ static void draw_ui(const vis_t *vs, double t, double dt) {
         char tb[32];
         double sec = (double)vs->frames / g_rate;
         mmss(tb, sizeof tb, sec);
-        text_right(ax + aw - 22, hy + 12, 44, TXT, tb);
+        if (g_tune) {                                   /* "1:23" big, " / 3:45" (the length) small behind it */
+            char lb[32]; lb[0] = ' '; lb[1] = '/'; lb[2] = ' '; mmss(lb + 3, sizeof lb - 3, tune_len_ms(g_tune, NULL) / 1000.0);
+            float lw = text_width(lb, 18);
+            text_right(ax + aw - 22, hy + 33, 18, DIM, lb);
+            text_right(ax + aw - 22 - lw, hy + 12, 44, TXT, tb);
+        } else text_right(ax + aw - 22, hy + 12, 44, TXT, tb);
         if (tn) {
             char sb[48];
             snprintf(sb, sizeof sb, "SONG %d / %d", tn->song, tn->info.songs);
@@ -2929,7 +2971,7 @@ static void ios_media_sync(void) {
     Uint32 t = SDL_GetTicks();
     if (now != mp || strcmp(title, mt) || strcmp(artist, ma) || strcmp(album, mb) || t - mt0 > 15000) {
         mp = now; mt0 = t; snprintf(mt, sizeof mt, "%s", title); snprintf(ma, sizeof ma, "%s", artist); snprintf(mb, sizeof mb, "%s", album);
-        ios_media_update(mt, ma, mb, now, (double)g_vis.frames / g_rate, 0);
+        ios_media_update(mt, ma, mb, now, (double)g_vis.frames / g_rate, g_tune ? tune_len_ms(g_tune, NULL) / 1000.0 : 0);
     }
 }
 #endif
@@ -2955,7 +2997,7 @@ static void mac_media_sync(void) {
     Uint32 t = SDL_GetTicks();
     if (now != mp || strcmp(title, mt) || strcmp(artist, ma) || strcmp(album, mb) || t - mt0 > 15000) {
         mp = now; mt0 = t; snprintf(mt, sizeof mt, "%s", title); snprintf(ma, sizeof ma, "%s", artist); snprintf(mb, sizeof mb, "%s", album);
-        mac_media_update(mt, ma, mb, now, (double)g_vis.frames / g_rate, 0);
+        mac_media_update(mt, ma, mb, now, (double)g_vis.frames / g_rate, g_tune ? tune_len_ms(g_tune, NULL) / 1000.0 : 0);
     }
 }
 #endif
@@ -3168,9 +3210,10 @@ static void iter(void) {
             default: break;
             }
         }
+        song_end_check();
 #if defined(__APPLE__) && TARGET_OS_IPHONE
         ios_media_sync();
-        if (g_bg) { SDL_Delay(100); return; }               /* in the background: no drawing, the sound goes on */
+        if (g_bg) { job_poll(); SDL_Delay(100); return; }   /* in the background: no drawing, the sound goes on (and a tune fetched for CarPlay / the next button starts) */
 #endif
 #if defined(__APPLE__) && TARGET_OS_OSX
         mac_media_sync();
@@ -3373,6 +3416,7 @@ int main(int argc, char **argv) {
     SDL_SetHint(SDL_HINT_IOS_HIDE_HOME_INDICATOR, "1");
 #endif
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_EVENTS)) { fprintf(stderr, "SDL: %s\n", SDL_GetError()); return 1; }
+    hvsc_songlen_start();                                             /* the HVSC song lengths (background thread; web: asked per tune) */
     gfx_window_attrs();
     int test_w = 1280, test_h = 860;                                  /* test hook: NGSID_TEST_SIZE="w,h" (whole numbers), e.g. 400,860 for a phone */
     { const char *e = getenv("NGSID_TEST_SIZE"); int a, b; if (e && sscanf(e, "%d,%d", &a, &b) == 2 && a >= 200 && b >= 200) { test_w = a; test_h = b; } }

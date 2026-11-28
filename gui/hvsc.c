@@ -3,6 +3,8 @@
 #include "hvsc.h"
 
 #include <ctype.h>
+#include <stdint.h>
+#include <time.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -330,3 +332,184 @@ int hvsc_fetch(const char *file, char *cache_path, size_t cap) {
     if (rc) unlink(tmp);
     return rc;
 }
+
+/* ---------------------------------------------------------------- song lengths */
+
+/* MD5 (RFC 1321) */
+static const uint32_t MD5_K[64] = {
+    0xd76aa478, 0xe8c7b756, 0x242070db, 0xc1bdceee, 0xf57c0faf, 0x4787c62a, 0xa8304613, 0xfd469501,
+    0x698098d8, 0x8b44f7af, 0xffff5bb1, 0x895cd7be, 0x6b901122, 0xfd987193, 0xa679438e, 0x49b40821,
+    0xf61e2562, 0xc040b340, 0x265e5a51, 0xe9b6c7aa, 0xd62f105d, 0x02441453, 0xd8a1e681, 0xe7d3fbc8,
+    0x21e1cde6, 0xc33707d6, 0xf4d50d87, 0x455a14ed, 0xa9e3e905, 0xfcefa3f8, 0x676f02d9, 0x8d2a4c8a,
+    0xfffa3942, 0x8771f681, 0x6d9d6122, 0xfde5380c, 0xa4beea44, 0x4bdecfa9, 0xf6bb4b60, 0xbebfbc70,
+    0x289b7ec6, 0xeaa127fa, 0xd4ef3085, 0x04881d05, 0xd9d4d039, 0xe6db99e5, 0x1fa27cf8, 0xc4ac5665,
+    0xf4292244, 0x432aff97, 0xab9423a7, 0xfc93a039, 0x655b59c3, 0x8f0ccc92, 0xffeff47d, 0x85845dd1,
+    0x6fa87e4f, 0xfe2ce6e0, 0xa3014314, 0x4e0811a1, 0xf7537e82, 0xbd3af235, 0x2ad7d2bb, 0xeb86d391 };
+static const uint8_t MD5_R[64] = { 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20,
+    4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21 };
+static void md5_block(uint32_t h[4], const uint8_t *p) {
+    uint32_t w[16], a = h[0], b = h[1], c = h[2], d = h[3];
+    for (int i = 0; i < 16; i++) w[i] = (uint32_t)p[i * 4] | (uint32_t)p[i * 4 + 1] << 8 | (uint32_t)p[i * 4 + 2] << 16 | (uint32_t)p[i * 4 + 3] << 24;
+    for (int i = 0; i < 64; i++) {
+        uint32_t f; int g;
+        if (i < 16) { f = (b & c) | (~b & d); g = i; }
+        else if (i < 32) { f = (d & b) | (~d & c); g = (5 * i + 1) & 15; }
+        else if (i < 48) { f = b ^ c ^ d; g = (3 * i + 5) & 15; }
+        else { f = c ^ (b | ~d); g = (7 * i) & 15; }
+        uint32_t t = d; d = c; c = b;
+        uint32_t x = a + f + MD5_K[i] + w[g];
+        b = b + ((x << MD5_R[i]) | (x >> (32 - MD5_R[i])));
+        a = t;
+    }
+    h[0] += a; h[1] += b; h[2] += c; h[3] += d;
+}
+void hvsc_md5(const void *data, size_t n, unsigned char out[16]) {
+    uint32_t h[4] = { 0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476 };
+    const uint8_t *p = (const uint8_t *)data;
+    size_t i = 0;
+    for (; i + 64 <= n; i += 64) md5_block(h, p + i);
+    uint8_t last[128] = { 0 };
+    size_t r = n - i;
+    if (r) memcpy(last, p + i, r);
+    last[r] = 0x80;
+    size_t tot = r + 1 + 8 <= 64 ? 64 : 128;
+    uint64_t bits = (uint64_t)n * 8;
+    for (int k = 0; k < 8; k++) last[tot - 8 + k] = (uint8_t)(bits >> (8 * k));
+    md5_block(h, last);
+    if (tot == 128) md5_block(h, last + 64);
+    for (int k = 0; k < 16; k++) out[k] = (unsigned char)(h[k >> 2] >> (8 * (k & 3)));
+}
+
+int hvsc_songlen_ms(const char *line, int song) {
+    if (!line || song < 1) return 0;
+    const char *p = line;
+    for (int k = 1; ; k++) {
+        while (*p == ' ' || *p == '\t') p++;
+        if (!*p || *p == '\r' || *p == '\n') return 0;
+        if (k == song) {
+            int m = 0, s = 0, ms = 0, dig = 0;
+            while (*p >= '0' && *p <= '9') m = m * 10 + (*p++ - '0');
+            if (*p != ':') return 0;
+            p++;
+            while (*p >= '0' && *p <= '9') s = s * 10 + (*p++ - '0');
+            if (*p == '.') { p++; while (*p >= '0' && *p <= '9' && dig < 3) { ms = ms * 10 + (*p++ - '0'); dig++; } while (dig && dig < 3) { ms *= 10; dig++; } }
+            return m * 60000 + s * 1000 + ms;
+        }
+        while (*p && *p != ' ' && *p != '\t' && *p != '\r' && *p != '\n') p++;
+    }
+}
+
+static int hexn(int c) { return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1; }
+
+#ifdef __EMSCRIPTEN__
+void hvsc_songlen_start(void) {}
+int hvsc_songlen(const unsigned char md5[16], char *out, size_t cap) {
+    char hex[33], tmp[] = "/tmp/ngsid-hvsc-len.txt";
+    for (int i = 0; i < 16; i++) snprintf(hex + 2 * i, 3, "%02x", md5[i]);
+    out[0] = 0;
+    int n = web_get("len", hex, tmp);
+    if (n < 0) { unlink(tmp); return 0; }
+    FILE *f = fopen(tmp, "rb");
+    if (!f) return 0;
+    size_t k = fread(out, 1, cap - 1, f);
+    fclose(f);
+    unlink(tmp);
+    out[k] = 0;
+    while (k && (out[k - 1] == '\n' || out[k - 1] == '\r' || out[k - 1] == ' ')) out[--k] = 0;
+    return k ? 1 : 0;
+}
+#else
+#include <pthread.h>
+typedef struct { unsigned char md5[16]; uint32_t off; } sl_rec;
+static char *sl_text;                    /* the file, kept: the records point into it */
+static sl_rec *sl_recs;
+static size_t sl_n;
+static volatile int sl_ready;            /* set once, after the table is complete */
+
+static int cmp_rec(const void *a, const void *b) { return memcmp(((const sl_rec *)a)->md5, ((const sl_rec *)b)->md5, 16); }
+
+static int sl_parse(char *t, size_t n) {
+    size_t cap = 0, cnt = 0;
+    sl_rec *r = NULL;
+    for (size_t i = 0; i < n;) {
+        size_t e = i;
+        while (e < n && t[e] != '\n') e++;
+        if (e - i > 33 && t[i + 32] == '=') {
+            sl_rec x;
+            int ok = 1;
+            for (int k = 0; k < 16 && ok; k++) {
+                int h = hexn(t[i + 2 * k]), l = hexn(t[i + 2 * k + 1]);
+                if (h < 0 || l < 0) ok = 0; else x.md5[k] = (unsigned char)(h << 4 | l);
+            }
+            if (ok) {
+                if (cnt == cap) { cap = cap ? cap * 2 : 65536; sl_rec *nr = (sl_rec *)realloc(r, cap * sizeof *r); if (!nr) { free(r); return -1; } r = nr; }
+                x.off = (uint32_t)(i + 33);
+                r[cnt++] = x;
+            }
+        }
+        if (e < n) t[e] = 0;             /* each line ends in a NUL: the lengths can be read as a string */
+        i = e + 1;
+    }
+    if (!cnt) { free(r); return -1; }
+    qsort(r, cnt, sizeof *r, cmp_rec);
+    sl_recs = r; sl_n = cnt;
+    return 0;
+}
+
+static void *sl_thread(void *ud) {
+    (void)ud;
+    const char *xdg = getenv("XDG_CACHE_HOME"), *home = getenv("HOME");
+    char path[600], old[620];
+    if (xdg && *xdg) snprintf(path, sizeof path, "%s/ngsid/hvsc/DOCUMENTS/Songlengths.md5", xdg);
+    else if (home && *home) snprintf(path, sizeof path, "%s/.cache/ngsid/hvsc/DOCUMENTS/Songlengths.md5", home);
+    else snprintf(path, sizeof path, "/tmp/ngsid-cache/hvsc/DOCUMENTS/Songlengths.md5");
+    snprintf(old, sizeof old, "%s.old", path);
+    struct stat st;
+    int have = !stat(path, &st) && st.st_size > 0;
+    if (have && time(NULL) - st.st_mtime > 30L * 86400) {       /* HVSC is updated a few times a year: fetch it again after a month */
+        rename(path, old);
+        char got[700];
+        if (hvsc_fetch("DOCUMENTS/Songlengths.md5", got, sizeof got)) rename(old, path);     /* offline: keep the old one */
+        else unlink(old);
+    } else if (!have) {
+        char got[700];
+        if (hvsc_fetch("DOCUMENTS/Songlengths.md5", got, sizeof got)) return NULL;
+    }
+    FILE *f = fopen(path, "rb");
+    if (!f) return NULL;
+    fseek(f, 0, SEEK_END);
+    long n = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    char *t = n > 0 && n < (64L << 20) ? (char *)malloc((size_t)n + 1) : NULL;
+    if (!t || fread(t, 1, (size_t)n, f) != (size_t)n) { fclose(f); free(t); return NULL; }
+    fclose(f);
+    t[n] = 0;
+    if (sl_parse(t, (size_t)n)) { free(t); return NULL; }
+    sl_text = t;
+    __sync_synchronize();
+    sl_ready = 1;
+    return NULL;
+}
+
+void hvsc_songlen_start(void) {
+    static int started;
+    if (started) return;
+    started = 1;
+    pthread_t th;
+    if (!pthread_create(&th, NULL, sl_thread, NULL)) pthread_detach(th);
+}
+
+int hvsc_songlen(const unsigned char md5[16], char *out, size_t cap) {
+    out[0] = 0;
+    if (!sl_ready) return -1;
+    __sync_synchronize();
+    sl_rec key;
+    memcpy(key.md5, md5, 16);
+    const sl_rec *r = (const sl_rec *)bsearch(&key, sl_recs, sl_n, sizeof *sl_recs, cmp_rec);
+    if (!r) return 0;
+    snprintf(out, cap, "%s", sl_text + r->off);
+    size_t k = strlen(out);
+    while (k && (out[k - 1] == '\r' || out[k - 1] == ' ')) out[--k] = 0;
+    return 1;
+}
+#endif

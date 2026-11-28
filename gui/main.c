@@ -2488,7 +2488,7 @@ static void draw_ui(const vis_t *vs, double t, double dt) {
         float tmax = (nch ? chipL - 16 : ax + aw - 220 + 0) - (ax + 22);
         if (!nch) tmax = aw - 220;
         /* the C64 that goes with the chip model (6581: transparent purple, 8580: the one with the lit keys): turned 22.5 degrees,
-           right behind the title; a click opens commodore.net */
+           in the middle between the title and the SID chip(s); a click opens commodore.net */
         const float c64ang = 0.392699f;                    /* 22.5 degrees */
         int c64i = tn && tn->model[0] ? (tn->model[0] == 8580 ? 1 : 0) : -1;
         float c64h = 48, c64w = 0, c64bb = 0;
@@ -2504,7 +2504,11 @@ static void draw_ui(const vis_t *vs, double t, double dt) {
             float tw = text_width(title, tsize), sw = text_width(sub, 16);      /* right behind the longer of title and subtitle line */
             if (sw > tw) tw = sw;
             if (tw > tmax) tw = tmax;
-            float ccx = ax + 22 + tw + 12 + c64bb / 2, ccy = hy + hh / 2 - 1;
+            float lft = ax + 22 + tw + 12 + c64bb / 2;                          /* the leftmost place: right behind the text */
+            float rgt = (nch ? chipL : ax + aw - 22 - 150) - 12 - c64bb / 2;    /* the rightmost: in front of the SID chip(s) / the clock */
+            float ccx = (ax + 22 + tw + (nch ? chipL : ax + aw - 22 - 150)) / 2, ccy = hy + hh / 2 - 1;   /* in the middle of the room between them */
+            if (ccx > rgt) ccx = rgt;
+            if (ccx < lft) ccx = lft;
             int hv = c64_hit(mx, my, ccx, ccy, c64w, c64h, c64ang);
             float grow = hv ? 1.08f : 1.0f;
             if (!c64d_header(c64i, ccx, ccy, c64w * grow * 1.5f, c64h * grow * 1.5f, (float)dt)) draw_c64(c64i, ccx, ccy, c64w * grow, c64h * grow, c64ang, 1.0f);      /* the 3D one turns all the way round */

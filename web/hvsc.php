@@ -4,6 +4,7 @@
 //   hvsc.php?list=MUSICIANS/H/       directory listing (HTML index page of the mirror)
 //   hvsc.php?file=MUSICIANS/H/Hubbard_Rob/Commando.sid     a .sid file
 //   hvsc.php?id=97064                the path of a tune by its HVSC database id (plain text)
+//   hvsc.php?len=<md5 of the file>   its sub tune lengths from DOCUMENTS/Songlengths.md5 ("3:12.500 0:45 ...", plain text)
 // Only listings and .sid files are served.
 
 $MIRRORS = [
@@ -67,6 +68,28 @@ if (isset($_GET['id'])) {
     header('Content-Type: text/plain; charset=utf-8');
     header('Cache-Control: public, max-age=86400');
     echo $path;
+    exit;
+}
+
+if (isset($_GET['len'])) {
+    // The song lengths: the database (5 MB) is kept in the temp folder of the server for a week, the browser gets one line.
+    $md5 = strtolower((string)$_GET['len']);
+    if (!preg_match('/^[0-9a-f]{32}$/', $md5)) fail(400, 'bad md5');
+    $db = sys_get_temp_dir() . '/ngsid-songlengths.md5';
+    if (!is_file($db) || filesize($db) < 100000 || time() - filemtime($db) > 7 * 86400) {
+        foreach ($MIRRORS as $m) {
+            $body = get($m . 'DOCUMENTS/Songlengths.md5', 16 * 1024 * 1024);
+            if ($body !== null && strlen($body) > 100000) { @file_put_contents($db . '.part', $body); @rename($db . '.part', $db); break; }
+        }
+    }
+    $t = is_file($db) ? file_get_contents($db) : false;
+    if ($t === false) fail(502, 'HVSC mirror unreachable');
+    $i = strpos($t, "\n" . $md5 . '=');
+    if ($i === false) fail(404, 'not in the database');
+    $j = strpos($t, "\n", $i + 1);
+    header('Content-Type: text/plain; charset=utf-8');
+    header('Cache-Control: public, max-age=86400');
+    echo trim(substr($t, $i + 34, $j === false ? null : $j - $i - 34));
     exit;
 }
 

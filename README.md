@@ -18,6 +18,9 @@ An independent project: it contains no code and no binaries from VacSid, and the
 - **reSIDfp sound** with the SID model from the tune header (or `--6581` / `--8580`).
 - **OpenGL GUI**: playlist, online HVSC browser, drag and drop, per-voice cards with note, frequency, scope and
   envelope, digi channel display (volume-register and oscillator samples), filter strip, spectrum and VU meters, fullscreen.
+- **Song lengths** from the HVSC database (`DOCUMENTS/Songlengths.md5`, fetched once and cached, refreshed after 30 days):
+  the time shows "elapsed / length", and at the end of a sub tune the next one plays (then the next file of the
+  playlist, the HVSC folder or the favorites). Tunes not in the database get 3 minutes.
 - Version display and an optional update check against GitHub releases.
 - Unit tests for the display synth, PSID header parsing and the engine.
 

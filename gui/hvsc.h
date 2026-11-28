@@ -33,4 +33,14 @@ int hvsc_resolve_id(int id, char *path, size_t cap);
 /* Blocking HTTPS GET through curl into a malloc'd buffer (caller frees). Same return codes. */
 int hvsc_http_get(const char *url, char **buf, size_t *len);
 
+/* ---- HVSC song lengths (DOCUMENTS/Songlengths.md5): the length of every sub tune, found by the MD5 of the whole file */
+void hvsc_md5(const void *data, size_t n, unsigned char out[16]);
+/* Native: load the database in a background thread (cached next to the tunes, fetched again after 30 days). Web: nothing. */
+void hvsc_songlen_start(void);
+/* The lengths of a tune ("3:12.500 0:45 ..." one per sub tune) into out: 1 = found, 0 = not in the database, -1 = database not (yet) there.
+ * Web: asks the proxy (hvsc.php?len=MD5), blocking. */
+int hvsc_songlen(const unsigned char md5[16], char *out, size_t cap);
+/* Milliseconds of sub tune song (1 = first) in such a line, 0 if it has none. */
+int hvsc_songlen_ms(const char *line, int song);
+
 #endif

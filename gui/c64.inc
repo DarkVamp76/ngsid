@@ -13,7 +13,8 @@ typedef struct { gfx_mesh *mesh[5]; gfx_tex *ktex, *btex, *target, *target2; int
 static const float C64_YSC[2] = { 1.00f, 1.50f };      /* height of the model: 6581 breadbin file 7.2 cm (real 7 to 8 cm), the 8580 C64C file only 3.8 cm (real 5.7 to 7 cm) */
 static C64Gl c64gl[2];
 #define C64_TW 1100
-#define C64_TH 640
+#define C64_TH 1100                                            /* square: the turning C64 has room above and below */
+#define C64_VH 800                                             /* the least height shown (a wide box): the turned C64 fits in it whole */
 
 static gfx_tex *c64d_tex565(const uint16_t *src, int w, int h) {
     uint8_t *px = (uint8_t *)malloc((size_t)w * (size_t)h * 4);
@@ -62,12 +63,16 @@ static void c64d_matrices(float ang, float tilt, float fit, float aspect, float 
     for (int c = 0; c < 4; c++) for (int r = 0; r < 4; r++) { float s = 0; for (int k = 0; k < 4; k++) s += P[k * 4 + r] * M[c * 4 + k]; mvp[c * 4 + r] = s; }
 }
 
-/* the picture of the 3D C64 in the box x,y,w,h (centred, keeping its shape) */
+/* the picture of the 3D C64 in the box x,y,w,h (centred, keeping its shape): a wide box shows the middle band (at most C64_TW x C64_VH),
+ * a taller box shows more of the square picture, so a C64 turned on its corner is not cut off */
 static void c64d_picture(gfx_tex *t, float x, float y, float w, float h) {
-    float asp = (float)C64_TW / (float)C64_TH, bw = w, bh = w / asp;
+    float asp = h > 0 ? w / h : 1.0f, amax = (float)C64_TW / (float)C64_VH, amin = (float)C64_TW / (float)C64_TH;
+    if (asp > amax) asp = amax;
+    if (asp < amin) asp = amin;
+    float fv = ((float)C64_TW / asp) / (float)C64_TH, bw = w, bh = w / asp;           /* fv: the part of the texture height shown */
     if (bh > h) { bh = h; bw = h * asp; }
     float x0 = x + (w - bw) / 2, y0 = y + (h - bh) / 2;
-    float vt = gfx_target_v_flipped() ? 1.0f : 0.0f, vb = 1.0f - vt;
+    float v0 = 0.5f - fv / 2, v1 = 0.5f + fv / 2, vt = gfx_target_v_flipped() ? v1 : v0, vb = gfx_target_v_flipped() ? v0 : v1;
     col c = C(1, 1, 1, 1);
     flush();
     gfx_set_texture(t);

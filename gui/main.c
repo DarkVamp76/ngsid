@@ -1388,7 +1388,9 @@ static void draw_voice_compact(int c, int v, float x, float y, float w, float h,
     const int narrow = w < 200;           /* three cards across: smaller note, scope starts further right */
     float ns = narrow ? 20 : (tall ? 30 : 24);
     text(x + 14, y + 21 + (narrow ? 4 : 0), ns, nc, note);
-    text(x + 14, y + 21 + ns + 3 + (narrow ? 4 : 0), 11, alpha(DIM, active ? 1.0f : 0.5f), hzs);
+    if (tall && !narrow)              /* tall cards: the frequency next to the note (below it would run into the waveform chips) */
+        text(x + 14 + text_width("C#5", ns) + 10, y + 21 + ns - 13, 11, alpha(DIM, active ? 1.0f : 0.5f), hzs);
+    else text(x + 14, y + 21 + ns + 3 + (narrow ? 4 : 0), 11, alpha(DIM, active ? 1.0f : 0.5f), hzs);
     /* mini scope, right of the note */
     float sx = x + w * (narrow ? 0.54f : 0.45f), sy = y + 24, sw = x + w - 14 - sx, sh = tall ? 40 : 30;
     rrect(sx, sy, sw, sh, 6, C(0.03f, 0.04f, 0.07f, 1));
@@ -2113,6 +2115,26 @@ static void draw_ui_portrait(const vis_t *vs, double t, double dt) {
         float tmax = aw - 32 - 96 - rpad, tsize = 22;
         while (tsize > 15 && text_width(title, tsize) > tmax) tsize -= 1;
         fit_text(title, tmax, tsize);
+        if (tn && tn->model[0]) {   /* the turning C64 between the text and the clock, when the card is wide enough (iPad upright) */
+            const float ang = 0.392699f, ch = 40;
+            int ci = tn->model[0] == 8580 ? 1 : 0;
+            float cw = ch * (ci ? (float)C64_8580_W / (float)C64_8580_H : (float)C64_6581_W / (float)C64_6581_H);
+            float bb = cw * cosf(ang) + ch * sinf(ang);
+            float lw = text_width(title, tsize), sw2 = text_width(sub, 13);     /* like the wide header: behind the longer text line, the tags may run under it */
+            if (sw2 > lw) lw = sw2;
+            char t1[32], t2[64]; mmss(t1, sizeof t1, (double)vs->frames / g_rate);
+            { char l1[16]; mmss(l1, sizeof l1, tune_len_ms(g_tune, NULL) / 1000.0); snprintf(t2, sizeof t2, "%s  \xb7  %d / %d", l1, tn->song, tn->info.songs); }
+            float rw = text_width(t1, 28), r2 = text_width(t2, 13);
+            if (r2 > rw) rw = r2;
+            float l = M + 16 + lw + 10, r = M + aw - 16 - rpad - rw - 10;
+            if (r - l >= bb) {
+                float ccx = (l + r) / 2, ccy = hy + hh / 2;
+                int hv = c64_hit(mx, my, ccx, ccy, cw, ch, ang);
+                float grow = hv ? 1.08f : 1.0f;
+                if (!c64d_header(ci, ccx, ccy, cw * grow * 1.5f, ch * grow * 1.5f, (float)dt)) draw_c64(ci, ccx, ccy, cw * grow, ch * grow, ang, 1.0f);
+                if (click && c64_hit((float)clickx, (float)clicky, ccx, ccy, cw, ch, ang)) { open_url("https://commodore.net/computer/"); click = 0; }
+            }
+        }
         text(M + 16, hy + 10, tsize, TXT, title);
         fit_text(sub, tmax, 13);
         if (g_error[0]) text(M + 16, hy + 14 + tsize, 12, WARN, g_error);

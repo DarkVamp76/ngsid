@@ -2124,13 +2124,16 @@ static void draw_ui_portrait(const vis_t *vs, double t, double dt) {
             char b[48];
             snprintf(b, sizeof b, "%d / %d", tn->song, tn->info.songs);
             text_right(M + aw - 16 - rpad, hy + 44, 13, VC[0], b);
-            {                                           /* the length of the sub tune below, "PAUSED" in front of it */
-                char lb[32]; mmss(lb, sizeof lb, tune_len_ms(g_tune, NULL) / 1000.0);
-                text_right(M + aw - 16 - rpad, hy + 62, 12, DIM, lb);
-                if (g_paused) text_right(M + aw - 16 - rpad - text_width(lb, 12), hy + 62, 12, VC[2], "PAUSED  \xb7  ");
+            {                                           /* the length of the sub tune in front of the song number (below it sits the AirPlay button) */
+                char lb[32]; mmss(lb, sizeof lb, tune_len_ms(g_tune, NULL) / 1000.0); strcat(lb, "  \xb7  ");
+                float lx = M + aw - 16 - rpad - text_width(b, 13);
+                text_right(lx, hy + 44, 13, DIM, lb);
+                if (g_paused) text_right(lx - text_width(lb, 13), hy + 44, 13, VC[2], "PAUSED  \xb7  ");
             }
 #if defined(__APPLE__) && TARGET_OS_IPHONE
-            if (!g_duo) draw_airplay_corner(M + aw - 30, hy + hh - 24, 16);     /* (the Duo has it in the wide bar) */
+            if (!g_duo) draw_airplay_corner(M + aw - 30, hy + hh - 24, 16);     /* bottom right of the header (the Duo has it in the wide bar) */
+#else
+            if (getenv("NGSID_TEST_AIRPLAY")) rrect(M + aw - 46, hy + hh - 40, 32, 32, 16, C(0.13f, 0.18f, 0.28f, 0.92f));   /* test hook: a stand-in */
 #endif
             float cx = M + 16, cy = hy + hh - 30;
             cx += chip(cx, cy, tn->info.rsid ? "RSID" : "PSID", VC[0], 1);

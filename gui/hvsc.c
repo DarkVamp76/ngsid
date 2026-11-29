@@ -402,6 +402,7 @@ int hvsc_songlen_ms(const char *line, int song) {
 static int hexn(int c) { return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1; }
 
 #ifdef __EMSCRIPTEN__
+int hvsc_songlen_state(void) { return 1; }
 void hvsc_songlen_start(void) {}
 int hvsc_songlen(const unsigned char md5[16], char *out, size_t cap) {
     char hex[33], tmp[] = "/tmp/ngsid-hvsc-len.txt";
@@ -425,6 +426,8 @@ static char *sl_text;                    /* the file, kept: the records point in
 static sl_rec *sl_recs;
 static size_t sl_n;
 static volatile int sl_ready;            /* set once, after the table is complete */
+static volatile int sl_failed;           /* the last download failed; the thread tries again */
+int hvsc_songlen_state(void) { return sl_ready ? 1 : sl_failed ? -1 : 0; }
 
 static int cmp_rec(const void *a, const void *b) { return memcmp(((const sl_rec *)a)->md5, ((const sl_rec *)b)->md5, 16); }
 
@@ -471,9 +474,13 @@ static void *sl_thread(void *ud) {
         char got[700];
         if (hvsc_fetch("DOCUMENTS/Songlengths.md5", got, sizeof got)) rename(old, path);     /* offline: keep the old one */
         else unlink(old);
-    } else if (!have) {
+    } else if (!have) {                                        /* no network yet (woken by CarPlay, in a tunnel ...): try again, with growing pauses */
         char got[700];
-        if (hvsc_fetch("DOCUMENTS/Songlengths.md5", got, sizeof got)) return NULL;
+        for (int wait = 30; hvsc_fetch("DOCUMENTS/Songlengths.md5", got, sizeof got); wait = wait < 600 ? wait * 2 : 600) {
+            sl_failed = 1;
+            sleep((unsigned)wait);
+        }
+        sl_failed = 0;
     }
     FILE *f = fopen(path, "rb");
     if (!f) return NULL;

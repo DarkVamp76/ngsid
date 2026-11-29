@@ -86,7 +86,7 @@ $(OBJ_DIR)/version.h: FORCE | $(OBJ_DIR)
 
 FORCE:
 
-$(OBJ_DIR)/main.o: gui/main.c gui/gfx.h gui/font_data.h gui/icon_data.h gui/hvsc.h psid.h ngsid.h lsp/engine.h $(OBJ_DIR)/version.h | $(OBJ_DIR)
+$(OBJ_DIR)/main.o: gui/main.c gui/c64.inc gui/gfx.h gui/font_data.h gui/icon_data.h gui/hvsc.h psid.h ngsid.h lsp/engine.h $(OBJ_DIR)/version.h | $(OBJ_DIR)
 	$(CC) $(CFLAGS) -I. -Igui -I$(OBJ_DIR) $$(pkg-config --cflags sdl2) -c -o $@ gui/main.c
 
 $(OBJ_DIR)/hvsc.o: gui/hvsc.c gui/hvsc.h | $(OBJ_DIR)

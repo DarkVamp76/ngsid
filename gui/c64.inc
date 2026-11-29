@@ -154,7 +154,7 @@ static void draw_info(float x, float y, float w, float h, float dtf) {
     /* the table on the right */
     float rx = narrow ? x + 18 : x + bw + 14, rw = narrow ? w - 36 : w - bw - 14 - 24;
     char b[260], b2[80];
-    int rows = 9 + (tn->info.sid2 ? 1 : 0) + (cur >= 0 && cur < npl && pl[cur].rel ? 1 : 0);
+    int rows = 10 + (tn->info.sid2 ? 1 : 0) + (cur >= 0 && cur < npl && pl[cur].rel ? 1 : 0);
     float k = ((narrow ? h - 26 - ph - 12 : h - 52)) / ((float)rows * 28.0f + 60.0f); if (k > 1.25f) k = 1.25f; if (k < 0.6f) k = 0.6f;
     float need = 40 * k + 12 * k + rows * 28 * k;
     float ty = narrow ? py + ph + 8 : y + (h - need) / 2; if (ty < y + 26) ty = y + 26;
@@ -174,6 +174,9 @@ static void draw_info(float x, float y, float w, float h, float dtf) {
     ty = c64d_row(rx, ty, rw, k, "SID CHIP", b[0] ? b : c64d_chip(6581), VC[2]);
     snprintf(b, sizeof b, "%d  (start %d, playing %d)", tn->info.songs, tn->info.start_song, tn->song);
     ty = c64d_row(rx, ty, rw, k, "SONGS", b, TXT);
+    {   int known = 0, ms = tune_len_ms(g_tune, &known);                    /* the length of the playing sub tune */
+        snprintf(b, sizeof b, "%d:%02d  (%s)", ms / 60000, ms / 1000 % 60, known ? "HVSC" : hvsc_songlen_state() == 0 ? "list loading" : hvsc_songlen_state() < 0 ? "list offline, retrying" : "not in HVSC list");
+        ty = c64d_row(rx, ty, rw, k, "LENGTH", b, TXT); }
     snprintf(b, sizeof b, "load $%04X   init $%04X   play $%04X", tn->info.load, tn->info.init, tn->info.play);
     ty = c64d_row(rx, ty, rw, k, "ADDRESSES", b, TXT);
     if (tn->info.sid2) {

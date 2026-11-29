@@ -40,6 +40,8 @@ void hvsc_songlen_start(void);
 /* The lengths of a tune ("3:12.500 0:45 ..." one per sub tune) into out: 1 = found, 0 = not in the database, -1 = database not (yet) there.
  * Web: asks the proxy (hvsc.php?len=MD5), blocking. */
 int hvsc_songlen(const unsigned char md5[16], char *out, size_t cap);
+/* State of the database: 0 = loading, 1 = there, -1 = the last download failed (tried again after a while). Web: always 1. */
+int hvsc_songlen_state(void);
 /* Milliseconds of sub tune song (1 = first) in such a line, 0 if it has none. */
 int hvsc_songlen_ms(const char *line, int song);
 

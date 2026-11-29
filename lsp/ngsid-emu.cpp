@@ -15,8 +15,9 @@ const char *NgSid::getCredits()
     return "ngSid chip: reSIDfp sound; displays driven by the ngSid synth (after VacSid by Oliver Blasnik)\n";
 }
 
-NgSid::NgSid(sidbuilder *builder) : sidemu(builder), m_aud(new ReSIDfp(builder))
+NgSid::NgSid(sidbuilder *builder) : sidemu(builder), m_aud(new reSIDfpEmu(builder))
 {
+    m_aud->filter6581Range(0.5);       /* as sidplayfp sets it (the libresidfp default is about 0.487): the same sound as the official player */
     ngsid_config_default(&m_cfg);
     m_cfg.stereo = 1;
     m_cfg.sample_rate = 44100;
@@ -288,14 +289,14 @@ void NgSid::visClock()
     m_served += n;
 }
 
-void NgSid::sampling(float systemclock, float freq, SidConfig::sampling_method_t method, bool fast)
+void NgSid::sampling(float systemclock, float freq, SidConfig::sampling_method_t method)
 {
     m_clk = systemclock;
     m_rate = freq;
     m_haveClock = true;
     m_cfg.sample_rate = (int)freq;
     m_cfg.pal = systemclock < 1000000.0f ? 1 : 0;
-    m_aud->sampling(systemclock, freq, method, fast);
+    m_aud->sampling(systemclock, freq, method);
     rebuild();
     reset(0);
     m_status = m_s != nullptr && m_aud->getStatus();

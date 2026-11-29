@@ -27,7 +27,7 @@ An independent project: it contains no code and no binaries from VacSid, and the
 ## Build
 
 Requirements: a C99 and a C++ compiler, `make`, `curl` or `wget`, `tar`, SDL2 (development files) and `pkg-config`.
-The first `make` downloads libsidplayfp 2.16.1 (checksum verified) and builds it statically; this needs network access once.
+The first `make` downloads libresidfp 1.3.0 and libsidplayfp 3.1.2 (checksums verified) and builds both statically; this needs network access once.
 
     make                 # builds ./ngSid
     make check           # runs the self-tests (no SDL2 needed)
@@ -69,7 +69,7 @@ Not implemented yet: SID model/filter settings beyond `--6581` / `--8580`. Pleas
 
 - **Oliver Blasnik ("R0M" / Vacuum)**: VacSid, the player this project is based on.
 - DejaVu Sans (Bitstream Vera licence) is baked into `gui/font_data.h` for the GUI.
-- **libsidplayfp** and **reSIDfp** (GPL-2.0-or-later, <https://github.com/libsidplayfp/libsidplayfp>): cycle-exact C64 and the SID emulation (Dag Lem, Antti Lankila, Leandro Nini, Simon White and contributors).
+- **libsidplayfp** and **libresidfp** (GPL-2.0-or-later, <https://github.com/libsidplayfp/libsidplayfp>, <https://github.com/libsidplayfp/libresidfp>): cycle-exact C64 and the reSIDfp SID emulation (Dag Lem, Antti Lankila, Leandro Nini, Simon White and contributors).
 - The High Voltage SID Collection crew, for keeping the music alive.
 
 ## License

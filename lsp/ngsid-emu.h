@@ -12,7 +12,10 @@
 #include <stdint.h>
 
 #include "sidemu.h"
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"    /* enableOld6581caps in the library header */
 #include "residfp-emu.h"
+#pragma GCC diagnostic pop
 #include "Event.h"
 #include "sidplayfp/SidConfig.h"
 
@@ -40,7 +43,7 @@ public:
     void write(uint_least8_t addr, uint8_t data) override;
     void reset(uint8_t volume) override;
     void clock() override;
-    void sampling(float systemclock, float freq, SidConfig::sampling_method_t method, bool fast) override;
+    void sampling(float systemclock, float freq, SidConfig::sampling_method_t method) override;
     void model(SidConfig::sid_model_t model, bool digiboost) override;
 
     /* ngSid specific */
@@ -78,7 +81,7 @@ private:
     uint64_t m_served = 0, m_rendered = 0, m_cur = 0;
     std::deque<Op> m_ops;
     std::deque<uint8_t> m_fifo;         /* interleaved L,R raw synth bytes (lag included) */
-    ReSIDfp *m_aud = nullptr;           /* the chip that makes the sound */
+    reSIDfpEmu *m_aud = nullptr;        /* the chip that makes the sound */
 
     /* cycle exact phase counters: waveform-switching digis need the oscillator value at the
      * moment the waveform is switched off, which a per-sample synth cannot provide */

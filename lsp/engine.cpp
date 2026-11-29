@@ -1,5 +1,5 @@
-#include <exception>
 /* SPDX-License-Identifier: GPL-3.0-or-later */
+#include <exception>
 #include "engine.h"
 #include "ngsid-builder.h"
 #include "ngsid-emu.h"
@@ -19,6 +19,8 @@ struct engine {
     NgSidBuilder *builder = nullptr;
     SidTune *tune = nullptr;
     int rate = 44100;
+    std::vector<short> pend;        /* mixed L,R samples of the last play() not handed out yet */
+    size_t pos = 0;
     std::string error;
     bool failed = false;
 };
@@ -33,14 +35,7 @@ static engine *engine_create_impl(const uint8_t *buf, size_t len, int song, int 
 
     engine *e = new engine;
     e->builder = new NgSidBuilder("ngSid");
-    if (cfg) e->builder->setConfig(*cfg);
-
-    if (e->builder->create(e->player.info().maxsids()) == 0)
-    {
-        std::string m = e->builder->error();
-        engine_destroy(e);
-        return fail(m.c_str());
-    }
+    if (cfg) e->builder->setConfig(*cfg);     /* the chips are created by the player on load */
     e->rate = rate;
     e->tune = new SidTune(buf, (uint_least32_t)len);
     if (!e->tune->getStatus())
@@ -53,9 +48,8 @@ static engine *engine_create_impl(const uint8_t *buf, size_t len, int song, int 
 
     SidConfig c = e->player.config();
     c.frequency = (uint_least32_t)rate;
-    c.playback = SidConfig::STEREO;
-    c.samplingMethod = SidConfig::INTERPOLATE;
-    c.fastSampling = false;
+    c.samplingMethod = SidConfig::RESAMPLE_INTERPOLATE;    /* the library default, as sidplayfp */
+    c.ciaModel = SidConfig::MOS6526;    /* old CIA as sidplayfp and libsidplayfp 2 (the 3.x default is 8521) */
     c.sidEmulation = e->builder;
     c.defaultSidModel = SidConfig::MOS6581;     /* a tune header can ask for the 8580 */
     if (opts && opts->sid_model >= 0)
@@ -84,6 +78,7 @@ static engine *engine_create_impl(const uint8_t *buf, size_t len, int song, int 
         engine_destroy(e);
         return fail(m.c_str());
     }
+    e->player.initMixer(true);      /* the chips exist now; stereo as in sidplayfp */
     return e;
 }
 
@@ -120,10 +115,10 @@ int engine_sid_model(const engine *e, unsigned n)
     return n < e->builder->count() ? e->builder->chipAt(n)->sidModel() : 0;
 }
 
-/* the mixing of several chips into stereo is done by the library; this call is deprecated
- * upstream in favour of per-chip buffers, but it is the one that mixes for us */
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+/* as sidplayfp 3: run the machine for a slice of cycles, then let the library mix the chip buffers
+ * into stereo (1 chip: L = R; 2 chips: L = 1 + 0.5*2, R = 0.5*1 + 2; 3 chips: L = 1+2+0.5*3, R = 0.5*1+2+3) */
+static const unsigned SLICE = 5000;         /* cycles per play(), ~5 ms */
+
 size_t engine_render(engine *e, int16_t *out, size_t frames)
 {
     if (e->failed) { memset(out, 0, frames * 4); return frames; }
@@ -131,33 +126,37 @@ size_t engine_render(engine *e, int16_t *out, size_t frames)
     int idle = 0;
     while (done < frames)
     {
-        const unsigned want = (unsigned)((frames - done) * 2);
-        const unsigned n = e->player.play((short *)(out + done * 2), want);
-        if (n == 0)
+        if (e->pos >= e->pend.size())
         {
-            if (++idle > 100)
+            const int n = e->player.play(SLICE);
+            if (n <= 0)
             {
-                e->failed = true;
-                e->error = e->player.error();
-                if (e->error.empty()) e->error = "playback stopped";
-                break;
+                if (n < 0 || ++idle > 100)
+                {
+                    e->failed = true;
+                    e->error = e->player.error();
+                    if (e->error.empty()) e->error = "playback stopped";
+                    break;
+                }
+                continue;
             }
-            continue;
+            e->pend.resize((size_t)n * 2);
+            e->pend.resize(e->player.mix(e->pend.data(), (unsigned)n));
+            e->pos = 0;
         }
-        done += n / 2;
+        size_t k = (e->pend.size() - e->pos) / 2;
+        if (k > frames - done) k = frames - done;
+        memcpy(out + done * 2, e->pend.data() + e->pos, k * 4);
+        e->pos += k * 2;
+        done += k;
     }
     if (done < frames) memset(out + done * 2, 0, (frames - done) * 4);
     return frames;
 }
-#pragma GCC diagnostic pop
 
 void engine_mute(engine *e, unsigned mask)
 {
-    for (unsigned n = 0; n < e->builder->count(); n++)
-    {
-        libsidplayfp::NgSid *c = e->builder->chipAt(n);
-        for (unsigned v = 0; v < 4; v++) c->voice(v, (mask >> v) & 1u);
-    }
+    e->builder->setMute(mask);      /* kept for chips the player creates later */
 }
 
 ngsid *engine_synth(engine *e) { return e->builder->synth(); }

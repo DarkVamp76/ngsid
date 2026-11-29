@@ -4,43 +4,41 @@
 
 #include <new>
 
-unsigned int NgSidBuilder::create(unsigned int sids)
+libsidplayfp::sidemu *NgSidBuilder::create()
 {
-    m_status = true;
-    m_chips.clear();
-    m_locked.clear();
-    unsigned int count;
-    for (count = 0; count < sids; count++)
+    try
     {
-        try
-        {
-            libsidplayfp::NgSid *e = new libsidplayfp::NgSid(this);
-            e->setConfig(m_cfg);
-            sidobjs.insert(e);
-            m_chips.push_back(e);
-        }
-        catch (std::bad_alloc const &)
-        {
-            m_errorBuffer.assign(name()).append(" ERROR: Unable to create ngSid object");
-            m_status = false;
-            break;
-        }
+        libsidplayfp::NgSid *e = new libsidplayfp::NgSid(this);
+        e->setConfig(m_cfg);
+        e->setNoVolBurst(m_noBurst);
+        for (unsigned v = 0; v < 4; v++) e->voice(v, (m_mute >> v) & 1u);
+        return e;
     }
-    return count;
+    catch (std::bad_alloc const &)
+    {
+        m_errorBuffer.assign(name()).append(" ERROR: Unable to create ngSid object");
+        return nullptr;
+    }
 }
 
-const char *NgSidBuilder::credits() const { return libsidplayfp::NgSid::getCredits(); }
+const char *NgSidBuilder::getCredits() const { return libsidplayfp::NgSid::getCredits(); }
 
 void NgSidBuilder::setConfig(const ngsid_config &cfg)
 {
     m_cfg = cfg;
-    for (libsidplayfp::sidemu *e : sidobjs)
-        static_cast<libsidplayfp::NgSid *>(e)->setConfig(m_cfg);
+    for (libsidplayfp::NgSid *e : m_locked) e->setConfig(m_cfg);
+}
+
+void NgSidBuilder::setMute(unsigned mask)
+{
+    m_mute = mask;
+    for (libsidplayfp::NgSid *e : m_locked)
+        for (unsigned v = 0; v < 4; v++) e->voice(v, (mask >> v) & 1u);
 }
 
 ngsid *NgSidBuilder::synth() const
 {
-    return chips().empty() ? nullptr : chips()[0]->synth();
+    return m_locked.empty() ? nullptr : m_locked[0]->synth();
 }
 
 void NgSidBuilder::noteLock(libsidplayfp::NgSid *c) { m_locked.push_back(c); }
@@ -53,13 +51,13 @@ void NgSidBuilder::noteUnlock(libsidplayfp::NgSid *c)
 
 void NgSidBuilder::setNoVolBurst(bool on)
 {
-    for (libsidplayfp::sidemu *e : sidobjs)
-        static_cast<libsidplayfp::NgSid *>(e)->setNoVolBurst(on);
+    m_noBurst = on;
+    for (libsidplayfp::NgSid *e : m_locked) e->setNoVolBurst(on);
 }
 
 libsidplayfp::NgSid *NgSidBuilder::chip() const
 {
-    return chips().empty() ? nullptr : chips()[0];
+    return m_locked.empty() ? nullptr : m_locked[0];
 }
 
 double NgSidBuilder::clockHz() const

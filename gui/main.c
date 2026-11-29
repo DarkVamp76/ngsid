@@ -2130,9 +2130,6 @@ static void draw_ui_portrait(const vis_t *vs, double t, double dt) {
                 text_right(lx, hy + 44, 13, DIM, lb);
                 if (g_paused) text_right(lx - text_width(lb, 13), hy + 44, 13, VC[2], "PAUSED  \xb7  ");
             }
-#if defined(__APPLE__) && TARGET_OS_IPHONE
-            if (!g_duo) draw_airplay_corner(M + aw - 30, hy + hh - 24, 16);     /* (the Duo has it in the wide bar) */
-#endif
             float cx = M + 16, cy = hy + hh - 30;
             cx += chip(cx, cy, tn->info.rsid ? "RSID" : "PSID", VC[0], 1);
             cx += chip(cx, cy, tn->pal ? "PAL" : "NTSC", VC[2], 1);
@@ -2198,12 +2195,25 @@ static void draw_ui_portrait(const vis_t *vs, double t, double dt) {
         {
             int mode = vs->reg[0x18];
             float cx = M + 16, cy = fy + 13;
+            /* the AirPlay button sits at the right end of this bar (iPhone; the Duo has it in the wide bar) */
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+            const int apbar = !g_duo;
+#else
+            const int apbar = getenv("NGSID_TEST_AIRPLAY") != NULL;    /* test hook: a stand-in where the iPhone has the button */
+#endif
             text(cx, cy + 1, 12, DIM, "FILTER");
-            cx += 56;
+            cx += apbar ? 50 : 56;
             cx += chip(cx, cy, "LP", VC[0], (mode & 0x10) != 0);
             cx += chip(cx, cy, "BP", VC[0], (mode & 0x20) != 0);
             cx += chip(cx, cy, "HP", VC[0], (mode & 0x40) != 0);
-            float sw = 52, sx0 = M + aw - 14 - 4 * sw;
+            float apd = apbar ? 30 : 0, sw = apbar ? 46 : 52, sx0 = M + aw - 14 - apd - 4 * sw;
+            if (apbar) {
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+                draw_airplay_corner(M + aw - 14 - 11, cy + 8, 11);
+#else
+                rrect(M + aw - 14 - 22, cy + 8 - 11, 22, 22, 11, C(0.13f, 0.18f, 0.28f, 0.92f));
+#endif
+            }
             static const char *const SL[4] = { "VOICES", "NOTES", "ORB", "INFO" }; static const int SV[4] = { 0, 2, 1, 3 };
             for (int i = 0; i < 4; i++) {
                 float xx = sx0 + i * sw;

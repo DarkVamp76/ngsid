@@ -94,11 +94,20 @@ jobs:
           if ($ver -notmatch '^\d+\.\d+') { $ver = "0.0.0" }
           & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DAppVersion=$ver" "/DSrcDir=$PWD\build\win\zip\ngSid" "/DOutDir=$PWD\dist" packaging\windows\ngsid.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      # Microsoft Store package: unsigned (the Store signs it), uploaded by hand in Partner Center, not attached to the release
+      - name: Build MSIX
+        shell: pwsh
+        run: pwsh packaging/windows/msix/make-msix.ps1 -Version "${{ github.ref_name }}" -SrcDir "$PWD\build\win\zip\ngSid" -Out "$PWD\dist\ngSid-windows-x64.msix"
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: ngSid-windows-x64-setup
           path: dist/ngSid-windows-x64-setup.exe
+      - name: Upload MSIX artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ngSid-windows-x64-msix
+          path: dist/ngSid-windows-x64.msix
       - name: Attach to release
         if: startsWith(github.ref, 'refs/tags/')
         env:

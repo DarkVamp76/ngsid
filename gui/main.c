@@ -329,6 +329,11 @@ static float g_vol = 0.8f;
 static int g_paused;
 static tune_t *g_tune;      /* swapped under SDL_LockAudioDevice */
 static vis_t g_vis;
+/* the last seconds of g_vis, one entry per rendered block (with the peak of that block): the picture shows the state that is heard now. AirPlay buffers about
+ * two seconds, so the voices, notes, spectrum and levels are taken from that long ago (only where the output reports a latency: iOS) */
+#define VIS_HIST 192                       /* blocks of NGSID_BLOCK frames: 4.4 s at 44.1 kHz */
+static vis_t *g_hist;
+static int g_hist_head, g_hist_n;
 static SDL_AudioDeviceID g_dev;
 static char g_error[160];
 
@@ -381,6 +386,13 @@ static void audio_cb(void *ud, Uint8 *stream, int len) {
             for (unsigned r = 0; r < 0x20; r++) g_vis.reg[r] = ngsid_shadow_reg(t->s, r);
             g_vis.frames += (uint64_t)have;
             g_vis.running = 1;
+            if (g_hist) {
+                vis_t *hb = &g_hist[g_hist_head];
+                memcpy(hb, &g_vis, sizeof *hb);
+                hb->peak[0] = pk[0]; hb->peak[1] = pk[1];                  /* the peak of this block only */
+                g_hist_head = (g_hist_head + 1) % VIS_HIST;
+                if (g_hist_n < VIS_HIST) g_hist_n++;
+            }
             if (!have) { memset(out, 0, (size_t)frames * 4); return; }
         }
         int n = have - pos < frames ? have - pos : frames;
@@ -509,6 +521,7 @@ static int tune_load(const char *path, int song, tune_t **out_info) {
     tune_t *old = g_tune;
     g_tune = t;
     memset(&g_vis, 0, sizeof g_vis);
+    g_hist_n = 0;
     if (g_dev) SDL_UnlockAudioDevice(g_dev);
     tune_free(old);
     (void)out_info;
@@ -3392,8 +3405,29 @@ static void iter(void) {
         if (dt > 0.1) dt = 0.1;
 
         static vis_t snap;
+        static float out_lat;                                          /* the latency of the output route (ms), asked twice a second */
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+        { static Uint32 lt; if (!lt || SDL_GetTicks() - lt > 500) { lt = SDL_GetTicks(); out_lat = ios_output_latency_ms(); } }
+#endif
+        { static int tl = -1; if (tl < 0) { const char *e = getenv("NGSID_TEST_LATENCY"); tl = e ? atoi(e) : 0; } if (tl > 0) out_lat = (float)tl; }      /* test hook: a latency in ms (like AirPlay) */
+        vis_t *nh = (!g_hist && out_lat > 0) ? (vis_t *)calloc(VIS_HIST, sizeof(vis_t)) : NULL;      /* only where a latency is reported */
         if (g_dev) SDL_LockAudioDevice(g_dev);
+        if (nh) g_hist = nh;
         snap = g_vis;
+        if (g_hist && g_hist_n > 0 && out_lat > 30) {                    /* the state of the block that is heard now */
+            static uint64_t shown;
+            uint64_t back = (uint64_t)(out_lat * (float)g_rate / 1000.0f), target = g_vis.frames > back ? g_vis.frames - back : 0;
+            int pick = -1, oldest = (g_hist_head - g_hist_n + VIS_HIST) % VIS_HIST;
+            for (int k = 0; k < g_hist_n; k++) { int ix = (g_hist_head - 1 - k + VIS_HIST) % VIS_HIST; if (g_hist[ix].frames <= target) { pick = ix; break; } }
+            if (pick < 0) pick = oldest;
+            if (g_hist[pick].frames < shown) shown = 0;                  /* another tune */
+            float pk0 = 0, pk1 = 0;
+            for (int k = 0; k < g_hist_n; k++) { const vis_t *e = &g_hist[(oldest + k) % VIS_HIST]; if (e->frames > shown && e->frames <= g_hist[pick].frames) { if (e->peak[0] > pk0) pk0 = e->peak[0]; if (e->peak[1] > pk1) pk1 = e->peak[1]; } }
+            memcpy(&snap, &g_hist[pick], sizeof snap);
+            snap.peak[0] = pk0; snap.peak[1] = pk1;
+            snap.running = snap.running && g_vis.running;
+            shown = snap.frames;
+        }
         g_vis.peak[0] = g_vis.peak[1] = 0;
         if (g_dev) SDL_UnlockAudioDevice(g_dev);
         analyse(&snap, (float)dt);

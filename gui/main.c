@@ -752,6 +752,9 @@ static int update_fn(void *ud) {
 
 static void update_check_start(void) {
     if (!g_check_updates) return;
+#ifdef _WIN32
+    if (win_is_packaged()) return;                  /* Microsoft Store version: the Store delivers updates */
+#endif
     SDL_AtomicSet(&upd_state, 1);
     SDL_Thread *t = SDL_CreateThread(update_fn, "update", NULL);
     if (t) SDL_DetachThread(t); else SDL_AtomicSet(&upd_state, 0);

@@ -15,6 +15,7 @@
 #define mkdir(p, m) _mkdir(p)
 #define sleep(s) win_sleep_s(s)
 void win_sleep_s(unsigned s);
+int win_is_packaged(void);                                /* 1 = runs from an MSIX package (Microsoft Store): the Store delivers updates */
 
 void win_env_init(void);                                  /* HOME, XDG_CONFIG_HOME, XDG_CACHE_HOME from the Windows user folders (with '/') */
 /* HTTP(S) GET with WinINet: into outfile, or (outfile NULL) into a malloc'd buffer of at most max_body bytes. 0 = ok */

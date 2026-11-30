@@ -30,6 +30,7 @@ void   gfx_set_params(float res_w, float res_h, float pxs);  /* size of the view
 void   gfx_set_texture(gfx_tex *t);                   /* the texture of the following draws (the caller flushes its batch first) */
 void   gfx_set_additive(int on);                      /* blend mode of the following draws: 0 = alpha, 1 = additive (the caller flushes first) */
 void   gfx_draw(const gfx_vtx *v, int n);             /* n vertices = n/3 triangles */
+void   gfx_set_clip(float x, float y, float w, float h);   /* draw only inside this rectangle (view units, y from the top); w <= 0: no clip. The caller flushes first */
 void   gfx_frame_end(SDL_Window *win);                /* show the frame */
 void   gfx_native_size(SDL_Window *win, int *w, int *h);   /* the size of the screen in pixels, whatever the picture is rendered at */
 int    gfx_refresh_hz(SDL_Window *win);                 /* refresh rate of the screen (Apple TV: 50, 60 ...); 60 where it is not known */

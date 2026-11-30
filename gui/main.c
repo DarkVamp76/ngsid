@@ -1707,6 +1707,11 @@ static int ctx_swallow;                                  /* a tap that hit the c
 static int lp_on, lp_fired, lp_swallow, lp_x, lp_y;     /* long press on a touch screen = right click */
 static Uint32 lp_t;
 static float sb_py0, sb_px0, sb_sc0;
+static float sb_vel, sb_prev_my;                         /* touch: the speed of the list (rows per second) for the coasting after a swipe; the finger in the last frame */
+static int sb_stopper;                                   /* the finger came down on a moving list: it only stops it, it does not select */
+static Uint32 sb_t0;                                     /* when the finger came down (a row lights up only when it is held still a moment) */
+/* iOS-like rubber band: how far the list follows a finger that pulls it d rows past its end (dim = the visible rows) */
+static float sb_rubber(float d, float dim) { float c = 0.55f; return (1.0f - 1.0f / (d * c / dim + 1.0f)) * dim; }
 static int sb_click(float x, float y, float w, float h) {
     if (!g_portrait && !g_mobile) return clicked(x, y, w, h);
     return sb_tap && mx >= x && mx < x + w && my >= y && my < y + h;
@@ -1805,12 +1810,15 @@ static void draw_sidebar(float x, float y, float w, float h) {
     const int touch = g_portrait || g_mobile;        /* touch: drag scrolls, a tap (no drag) selects */
     if (touch) {
         if (mouse_down) {
-            if (!sb_pd && mx >= x && mx < x + w && my >= y && my < y + h) { sb_pd = 1; sb_py0 = my; sb_px0 = mx; sb_moved = 0; sb_pressed = 1; }
-            if (sb_pd && (fabsf(my - sb_py0) > 8 || fabsf(mx - sb_px0) > 8)) sb_moved = 1;
+            if (!sb_pd && mx >= x && mx < x + w && my >= y && my < y + h) {
+                sb_pd = 1; sb_py0 = my; sb_px0 = mx; sb_moved = 0; sb_pressed = 1; sb_prev_my = my; sb_t0 = SDL_GetTicks();
+                sb_stopper = fabsf(sb_vel) > 1.5f; sb_vel = 0;                     /* touching a coasting list stops it (iOS) */
+            }
+            if (sb_pd && !sb_moved && (fabsf(my - sb_py0) > 10 || fabsf(mx - sb_px0) > 10)) { sb_moved = 1; sb_py0 = my; }      /* from here the list follows (no jump by the slop) */
         } else if (sb_pd) {
             sb_pd = 0;
             if (browse && !fav_mode && !br_at_root() && !lp_swallow && !ctx_swallow && mx - sb_px0 > 70 && mx - sb_px0 > 1.6f * fabsf(my - sb_py0)) browse_up();     /* a swipe to the right: one level up (like the back gesture of iOS) */
-            else if (!sb_moved && !lp_swallow && !ctx_swallow) sb_tap = 1;
+            else if (!sb_moved && !sb_stopper && !lp_swallow && !ctx_swallow) sb_tap = 1;
             lp_swallow = 0; ctx_swallow = 0;
         }
         else ctx_swallow = 0;
@@ -1876,10 +1884,29 @@ static void draw_sidebar(float x, float y, float w, float h) {
         }
         float *sc = fav_mode ? &fav_scroll : browse ? &br_scroll : &list_scroll;
         int fc = fav_mode ? fav_cur() : -1;
-        if (sb_pressed) sb_sc0 = *sc;
-        if (touch && sb_pd && sb_moved) *sc = sb_sc0 + (sb_py0 - my) / rh;
         int vis_rows = (int)(area / rh);
         int maxscroll = count > vis_rows ? count - vis_rows : 0;
+        {   /* touch scrolling like iOS: the list follows the finger (pixel exact), past its ends with a rubber band; after a swipe it coasts on and slows down,
+             * pulled past an end it springs back */
+            static Uint32 last; static float *last_sc;
+            Uint32 nowt = SDL_GetTicks(); float dts = last ? (float)(nowt - last) / 1000.0f : 0.016f; last = nowt;
+            if (dts > 0.1f) dts = 0.1f;
+            if (sc != last_sc) { sb_vel = 0; last_sc = sc; }                  /* another list (tab): no coasting carried over */
+            float dim = (float)vis_rows > 1 ? (float)vis_rows : 1.0f, mx2 = (float)maxscroll;
+            if (sb_pressed) sb_sc0 = *sc;
+            if (touch && sb_pd && sb_moved) {
+                float raw = sb_sc0 + (sb_py0 - my) / rh;
+                *sc = raw < 0 ? -sb_rubber(-raw, dim) : raw > mx2 ? mx2 + sb_rubber(raw - mx2, dim) : raw;
+                if (dts > 0) { float v = (sb_prev_my - my) / rh / dts; sb_vel = sb_vel * 0.6f + v * 0.4f; }
+            } else if (touch && !sb_pd) {
+                if (fabsf(sb_vel) > 0.05f) { *sc += sb_vel * dts; sb_vel *= expf(-2.2f * dts); }      /* coasting (iOS: about 0.998 per ms) */
+                else sb_vel = 0;
+                if (*sc < 0) { sb_vel *= expf(-18.0f * dts); if (fabsf(sb_vel) < 2.0f) { *sc += (0 - *sc) * fminf(1.0f, dts * 9.0f); if (*sc > -0.002f) *sc = 0; } }
+                else if (*sc > mx2) { sb_vel *= expf(-18.0f * dts); if (fabsf(sb_vel) < 2.0f) { *sc += (mx2 - *sc) * fminf(1.0f, dts * 9.0f); if (*sc < mx2 + 0.002f) *sc = mx2; } }
+            }
+            if (sb_pd && dts > 0 && !sb_moved) sb_vel = 0;
+            sb_prev_my = my;
+        }
         if (!browse && !fav_mode && list_follow && cur >= 0) {
             if (cur < *sc) *sc = (float)cur;
             if (cur >= *sc + vis_rows) *sc = (float)(cur - vis_rows + 1);
@@ -1890,13 +1917,19 @@ static void draw_sidebar(float x, float y, float w, float h) {
             if (br_sel >= *sc + vis_rows) *sc = (float)(br_sel - vis_rows + 1);
             br_follow = 0;
         }
-        if (*sc > maxscroll) *sc = (float)maxscroll;
-        if (*sc < 0) *sc = 0;
-        int first = (int)*sc;
-        for (int r = 0; r < vis_rows + 1 && first + r < count; r++) {
+        if (!touch || (!sb_pd && sb_vel == 0)) {                              /* (touch: the rubber band lets it past the ends for a moment) */
+            if (*sc > maxscroll) *sc = (float)maxscroll;
+            if (*sc < 0) *sc = 0;
+        }
+        const float clip_y = ry - 2, clip_b = y + h - 36;                    /* the rows scroll pixel by pixel and are cut at the edges of the list */
+        flush(); gfx_set_clip(x, clip_y, w, clip_b - clip_y);
+        int first = (int)floorf(*sc);
+        float yoff = (*sc - (float)first) * rh;
+        for (int r = 0; r < vis_rows + 2 && first + r < count; r++) {
             int i = first + r;
-            float yy = ry + r * rh;
-            if (yy + rh > y + h - 36) break;
+            float yy = ry + r * rh - yoff;
+            if (i < 0) continue;
+            if (yy >= clip_b) break;
             int isc = !browse && !fav_mode && i == cur, anc = 0;
             if (fav_mode) isc = i == fc;
 #if defined(__APPLE__) && TARGET_OS_TV
@@ -1909,7 +1942,8 @@ static void draw_sidebar(float x, float y, float w, float h) {
                     anc = !strncmp(pl[cur].rel, rpath, rl) && !strncmp(pl[cur].rel + rl, be[i - boff].name, nl) && pl[cur].rel[rl + nl] == '/';
                 }
             }
-            int hv = hit(x + 8, yy, w - 16, rh);
+            int hv = hit(x + 8, yy, w - 16, rh) && my >= clip_y && my < clip_b;
+            if (touch) hv = hv && sb_pd && !sb_moved && !sb_stopper && SDL_GetTicks() - sb_t0 > 110;      /* touch: no hover; the row lights up when the finger rests on it */
             if (browse && i == br_sel) rrect(x + 8, yy, w - 16, rh - 2, 8, alpha(EDGE, 0.55f));
             if (isc) {
                 rrect(x + 8, yy, w - 16, rh - 2, 8, alpha(VC[0], 0.16f));
@@ -1949,13 +1983,14 @@ static void draw_sidebar(float x, float y, float w, float h) {
                 else if (!browse && pl[i].rel) ctx_open(pl[i].rel);
                 else if (browse && i >= boff) { char rel[800]; snprintf(rel, sizeof rel, "%s%s%s", rpath, be[i - boff].name, be[i - boff].dir ? "/" : ""); ctx_open(rel); }   /* a folder shares as #/PATH/ */
             }
-            if (sb_click(x + 8, yy, w - 16, rh)) {
+            if (sb_click(x + 8, yy, w - 16, rh) && my >= clip_y && my < clip_b) {
                 if (fav_mode) { if (!SDL_AtomicGet(&job.state)) job_start(1, fav[i].rel); }
                 else if (browse) { br_sel = i; browse_activate(i); } else play_index(i, 0);
                 click = 0;
                 if (g_portrait && (!browse || !isdir)) g_plopen = 0;
             }
         }
+        flush(); gfx_set_clip(0, 0, 0, 0);
         if (fav_mode && !nfav) {
             text(x + 18, y + 60, 14, DIM, "No favorites yet.");
             text(x + 18, y + 84, 13, FAINT, "Right click a tune in");
@@ -1973,7 +2008,7 @@ static void draw_sidebar(float x, float y, float w, float h) {
         if (count > vis_rows) {   /* scrollbar */
             float th = area * vis_rows / count;
             if (th < 24) th = 24;
-            float ty = ry + (area - th) * (maxscroll ? *sc / maxscroll : 0);
+            float ty = ry + (area - th) * (maxscroll ? fminf(fmaxf(*sc, 0.0f), (float)maxscroll) / maxscroll : 0);
             rrect(x + w - 8, ty, 3, th, 1.5f, alpha(DIM, 0.5f));
         }
         {
@@ -3300,6 +3335,16 @@ static void iter(void) {
         mouse_down = (mb & SDL_BUTTON(SDL_BUTTON_LEFT)) != 0;
         float k = ww ? (float)fdw / (float)ww / view_scale : 1;
         mx = ((float)mxi - (float)vpx / ((float)fdw / (ww ? ww : 1))) * k; my = ((float)myi - (float)(fdh - dh - vpy) / ((float)fdh / (wh ? wh : 1))) * k;
+        {   /* test hook: a scripted swipe NGSID_TEST_DRAG="x0,y0,x1,y1,n" (view units): press at frame 30, move over n frames, lift (the list coasts on) */
+            static int init, on, tf, nf; static float d[4];
+            if (!init) { init = 1; const char *e = getenv("NGSID_TEST_DRAG"); on = e && sscanf(e, "%f,%f,%f,%f,%d", &d[0], &d[1], &d[2], &d[3], &nf) == 5 && nf > 0; }
+            if (on) {
+                tf++;
+                float f = tf < 30 ? 0 : (tf >= 30 + nf ? 1 : (float)(tf - 30) / (float)nf);
+                mx = d[0] + (d[2] - d[0]) * f; my = d[1] + (d[3] - d[1]) * f;
+                mouse_down = tf >= 30 && tf <= 30 + nf;
+            }
+        }
         if (lp_on && !lp_fired && SDL_GetTicks() - lp_t >= 500) {      /* held still for half a second: open the menu like a right click */
             lp_fired = 1; lp_on = 0; lp_swallow = 1;
             rclick = 1; rclickx = lp_x; rclicky = lp_y;
@@ -3478,6 +3523,7 @@ int main(int argc, char **argv) {
     g_mobile = 1;                                              /* iOS: the touch layout */
     SDL_AddEventWatch(ios_bg_watch, NULL);
 #endif
+    if (getenv("NGSID_TEST_MOBILE")) g_mobile = 1;                 /* test hook: the touch behaviour on the desktop (lists: swipe, coast, tap on release) */
     SDL_AudioSpec want, have;
     SDL_zero(want);
     want.freq = g_rate; want.format = AUDIO_S16SYS; want.channels = 2; want.samples = AUDIO_SAMPLES; want.callback = audio_cb;

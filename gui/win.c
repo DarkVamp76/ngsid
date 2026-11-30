@@ -24,6 +24,17 @@ void win_env_init(void) {
 
 void win_sleep_s(unsigned s) { Sleep((DWORD)s * 1000); }
 
+int win_is_packaged(void) {
+    /* GetCurrentPackageFullName (Windows 8+): ERROR_INSUFFICIENT_BUFFER with a package identity,
+     * APPMODEL_ERROR_NO_PACKAGE (15700) without one (ZIP, installer). Looked up at runtime. */
+    typedef LONG (WINAPI *fn_t)(UINT32 *, PWSTR);
+    HMODULE k = GetModuleHandleA("kernel32.dll");
+    fn_t f = k ? (fn_t)(void *)GetProcAddress(k, "GetCurrentPackageFullName") : NULL;
+    if (!f) return 0;
+    UINT32 n = 0;
+    return f(&n, NULL) == ERROR_INSUFFICIENT_BUFFER;
+}
+
 int win_http_get(const char *url, const char *outfile, char **buf, size_t *len, int timeout_s, size_t max_body, const char *agent) {
     if (buf) *buf = NULL;
     if (len) *len = 0;

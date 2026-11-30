@@ -153,32 +153,83 @@ static int run_curl(const char *url, const char *outfile, char **buf, size_t *le
 #endif
 
 #ifdef __EMSCRIPTEN__
-/* Browser: no fork/curl. A synchronous XMLHttpRequest asks the same-origin PHP proxy (hvsc.php) and the
- * answer is written into the in-memory file system, from where the normal C code reads it. */
+/* Browser: no fork/curl. Requests go to the same-origin PHP proxy (hvsc.php). The answer is written into the
+ * in-memory file system, from where the normal C code reads it.
+ * hvsc_web_prefetch starts an asynchronous request; web_get then takes its answer from Module.ngPre without
+ * waiting. Without a prefetch it falls back to a synchronous request (that blocks the page and the sound). */
+static void web_js_init(void) {
+    EM_ASM({
+        if (Module.ngPre) return;
+        Module.ngPre = {};
+        Module.ngStr = function (p) { var r = ''; for (var c; (c = HEAPU8[p++]);) r += String.fromCharCode(c); return r; };
+        Module.ngUrl = function (kind, path) { return (window.NGWEB_HVSC_URL || 'hvsc.php') + '?' + kind + '=' + encodeURIComponent(path); };
+    });
+}
+
+void hvsc_web_prefetch(const char *kind, const char *path) {
+    char enc[1100];
+    url_encode(path, enc, sizeof enc);
+    web_js_init();
+    EM_ASM({
+        var kind = Module.ngStr($0);
+        var path = decodeURIComponent(Module.ngStr($1));
+        var key = kind + '|' + path;
+        if (Module.ngPre[key]) return;
+        var e = {}; e.done = false; e.data = null;
+        Module.ngPre[key] = e;
+        try {
+            var x = new XMLHttpRequest();
+            x.open('GET', Module.ngUrl(kind, path), true);
+            x.responseType = 'arraybuffer';
+            x.onload = function () { if (x.status === 200 && x.response) e.data = new Uint8Array(x.response); e.done = true; };
+            x.onerror = x.onabort = x.ontimeout = function () { e.done = true; };
+            x.send(null);
+        } catch (err) { e.done = true; }
+    }, kind, enc);
+}
+
+int hvsc_web_ready(const char *kind, const char *path) {
+    char enc[1100];
+    url_encode(path, enc, sizeof enc);
+    web_js_init();
+    return EM_ASM_INT({
+        var e = Module.ngPre[Module.ngStr($0) + '|' + decodeURIComponent(Module.ngStr($1))];
+        return !e || e.done ? 1 : 0;
+    }, kind, enc);
+}
+
 static int web_get(const char *kind, const char *path, const char *outfile) {
     char enc[1100];
     url_encode(path, enc, sizeof enc);
+    web_js_init();
     /* note: no top-level commas in the JS body (the C preprocessor would split the macro arguments there) */
     return EM_ASM_INT({
-        function str(p) { var r = ''; for (var c; (c = HEAPU8[p++]);) r += String.fromCharCode(c); return r; }
         try {
-            var kind = str($0);
-            var path = decodeURIComponent(str($1));
-            var out = decodeURIComponent(escape(str($2)));
-            var x = new XMLHttpRequest();
-            x.open('GET', (window.NGWEB_HVSC_URL || 'hvsc.php') + '?' + kind + '=' + encodeURIComponent(path), false);
-            x.overrideMimeType('text/plain; charset=x-user-defined');
-            x.send(null);
-            if (x.status !== 200) return -1;
-            var s = x.responseText;
-            var n = s.length;
-            var b = new Uint8Array(n);
-            for (var i = 0; i < n; i++) b[i] = s.charCodeAt(i) & 255;
+            var kind = Module.ngStr($0);
+            var path = decodeURIComponent(Module.ngStr($1));
+            var out = decodeURIComponent(escape(Module.ngStr($2)));
+            var key = kind + '|' + path;
+            var e = Module.ngPre[key];
+            var b = null;
+            if (e && e.done) {
+                delete Module.ngPre[key];
+                if (!e.data) return -1;
+                b = e.data;
+            } else {
+                var x = new XMLHttpRequest();
+                x.open('GET', Module.ngUrl(kind, path), false);
+                x.overrideMimeType('text/plain; charset=x-user-defined');
+                x.send(null);
+                if (x.status !== 200) return -1;
+                var s = x.responseText;
+                b = new Uint8Array(s.length);
+                for (var i = 0; i < s.length; i++) b[i] = s.charCodeAt(i) & 255;
+            }
             var d = out.substring(0, out.lastIndexOf('/'));
             if (d) FS.mkdirTree(d);
             FS.writeFile(out, b);
-            return n;
-        } catch (e) { return -1; }
+            return b.length;
+        } catch (err) { return -1; }
     }, kind, enc, outfile);
 }
 #endif

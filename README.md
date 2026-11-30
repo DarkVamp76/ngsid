@@ -46,6 +46,8 @@ libresidfp and libsidplayfp are built for Windows from the same verified tarball
 Windows 10 (1903) or newer. Favorites and settings go to `%APPDATA%\ngsid`, the HVSC cache and `Songlengths.md5` to `%LOCALAPPDATA%\ngsid`.
 HVSC downloads use WinINet (no curl needed); an `ngsid://` link reaches a running ngSid over the named pipe `\\.\pipe\ngsid-<user>`.
 
+Installer: the release workflow also builds `ngSid-windows-x64-setup.exe` with Inno Setup (`packaging/windows/ngsid.iss`) on a Windows runner. It installs per user without admin rights (or for all users), adds a Start menu entry, opens `.sid` files with ngSid (a task the user can untick) and registers `ngsid://` links for "Open in ngSid" on the web player.
+
 ## Use
 
     ./ngSid tune.sid          # or a folder, or drag and drop files onto the window

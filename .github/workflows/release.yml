@@ -56,7 +56,7 @@ jobs:
           mkdir -p build/win-deps
           curl -fsSL -o /tmp/sdl2-mingw.tar.gz https://github.com/libsdl-org/SDL/releases/download/release-2.32.10/SDL2-devel-2.32.10-mingw.tar.gz
           tar xzf /tmp/sdl2-mingw.tar.gz -C build/win-deps
-          make windows-zip VERSION="${GITHUB_REF_NAME}"
+          make windows-zip VERSION="${GITHUB_REF_NAME}" WIN_CC=x86_64-w64-mingw32-gcc-posix WIN_CXX=x86_64-w64-mingw32-g++-posix
           cp dist/ngSid-*-windows-x64.zip ngSid-windows-x64.zip
 
       - name: Upload artifact

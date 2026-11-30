@@ -3,6 +3,7 @@
 #      unpacked to build/win-deps. libresidfp / libsidplayfp are built for Windows from the same verified tarballs
 #      in third_party/win. Test: wine build/win/ngSid.exe
 WIN_HOST = x86_64-w64-mingw32
+# libresidfp needs std::thread: on Debian/Ubuntu use the -posix compilers (WIN_CC=...-gcc-posix WIN_CXX=...-g++-posix)
 WIN_CC  ?= $(WIN_HOST)-gcc
 WIN_CXX ?= $(WIN_HOST)-g++
 WIN_SDL ?= $(firstword $(wildcard build/win-deps/SDL2-*/$(WIN_HOST)))
@@ -23,7 +24,7 @@ $(WIN_RFP_LIB): $(RFP_TAR)
 	rm -rf third_party/win/libresidfp-$(RFP_VER) third_party/win/rfp-build third_party/win/residfp
 	mkdir -p $(WIN_TP)/rfp-build
 	tar -xzf $(RFP_TAR) -C $(WIN_TP)
-	cd $(WIN_TP)/rfp-build && ../libresidfp-$(RFP_VER)/configure --host=$(WIN_HOST) --disable-shared --enable-static --prefix=$(abspath $(WIN_RFP_INST)) >/dev/null
+	cd $(WIN_TP)/rfp-build && CC=$(WIN_CC) CXX=$(WIN_CXX) ../libresidfp-$(RFP_VER)/configure --host=$(WIN_HOST) --disable-shared --enable-static --prefix=$(abspath $(WIN_RFP_INST)) >/dev/null
 	$(MAKE) -C $(WIN_TP)/rfp-build -j$$(nproc 2>/dev/null || echo 2) >/dev/null
 	$(MAKE) -C $(WIN_TP)/rfp-build install >/dev/null
 
@@ -31,7 +32,7 @@ $(WIN_LSP_LIB): $(LSP_TAR) $(WIN_RFP_LIB)
 	rm -rf third_party/win/libsidplayfp-$(LSP_VER) third_party/win/lsp-build
 	mkdir -p $(WIN_LSP_BUILD)
 	tar -xzf $(LSP_TAR) -C $(WIN_TP)
-	cd $(WIN_LSP_BUILD) && PKG_CONFIG_LIBDIR=$(abspath $(WIN_RFP_INST))/lib/pkgconfig PKG_CONFIG_PATH= ../libsidplayfp-$(LSP_VER)/configure --host=$(WIN_HOST) \
+	cd $(WIN_LSP_BUILD) && PKG_CONFIG_LIBDIR=$(abspath $(WIN_RFP_INST))/lib/pkgconfig PKG_CONFIG_PATH= CC=$(WIN_CC) CXX=$(WIN_CXX) ../libsidplayfp-$(LSP_VER)/configure --host=$(WIN_HOST) \
 		--disable-shared --enable-static --without-exsid --without-usbsid --disable-tests >/dev/null
 	$(MAKE) -C $(WIN_LSP_BUILD) -j$$(nproc 2>/dev/null || echo 2) >/dev/null
 

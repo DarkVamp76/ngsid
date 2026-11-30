@@ -26,6 +26,10 @@ int hvsc_parse_listing(const char *html, size_t len, hvsc_entry **out, int *n);
 /* Blocking calls (run them in a worker thread). 0 = ok, HVSC_ERR_NOCURL = curl missing, else -1. */
 int hvsc_list(const char *folder, hvsc_entry **out, int *n);
 int hvsc_fetch(const char *file, char *cache_path, size_t cap);
+#ifdef __EMSCRIPTEN__
+void hvsc_web_prefetch(const char *kind, const char *path);   /* asynchronous request ("list" or "file"), taken later by hvsc_list / hvsc_fetch */
+int hvsc_web_ready(const char *kind, const char *path);       /* 1 when that request has finished (or none is running) */
+#endif
 
 /* Web build only: resolve a HVSC database id (hvsc.c64.org) to its path. 0 = ok, else -1. */
 int hvsc_resolve_id(int id, char *path, size_t cap);

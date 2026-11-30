@@ -759,13 +759,14 @@ static void job_start(int kind, const char *path) {
     if (SDL_AtomicGet(&job.state)) return;
     if (kind == 1) fav_remember(path);                 /* a favorite that starts is remembered for the next launch */
 #ifdef __EMSCRIPTEN__
-    /* no threads in the browser: the job runs right here (synchronous request to the proxy) */
+    /* no threads in the browser: an asynchronous request is started here; job_poll runs the job once its
+     * answer is in (a synchronous request would stop the page and the sound while it waits) */
     job.kind = kind;
     snprintf(job.path, sizeof job.path, "%s", path);
     job.res = NULL; job.nres = 0; job.rc = 0;
     br_msg[0] = 0;
     SDL_AtomicSet(&job.state, 1);
-    job_fn(NULL);
+    hvsc_web_prefetch(kind == 0 ? "list" : "file", job.path);
     return;
 #endif
     job.kind = kind;
@@ -791,6 +792,9 @@ static int browse_cur_row(void) {
 }
 
 static void job_poll(void) {
+#ifdef __EMSCRIPTEN__
+    if (SDL_AtomicGet(&job.state) == 1 && hvsc_web_ready(job.kind == 0 ? "list" : "file", job.path)) job_fn(NULL);
+#endif
     if (SDL_AtomicGet(&job.state) != 2) return;
     int chain = 0;
     if (job.rc == 0) {
@@ -3408,6 +3412,19 @@ static void iter(void) {
         static float out_lat;                                          /* the latency of the output route (ms), asked twice a second */
 #if defined(__APPLE__) && TARGET_OS_IPHONE
         { static Uint32 lt; if (!lt || SDL_GetTicks() - lt > 500) { lt = SDL_GetTicks(); out_lat = ios_output_latency_ms(); } }
+#endif
+#ifdef __EMSCRIPTEN__
+        /* browser: the ScriptProcessor buffer that is filled ahead plus the latency the AudioContext reports
+         * (outputLatency is large on Windows/Firefox; browsers without it report 0) */
+        { static Uint32 lt; if (!lt || SDL_GetTicks() - lt > 500) {
+            lt = SDL_GetTicks();
+            double ctx = EM_ASM_DOUBLE({
+                var c = Module['SDL2'] && Module['SDL2'].audioContext;
+                if (!c || c.state !== 'running') return 0;
+                return ((c.outputLatency || 0) + (c.baseLatency || 0)) * 1000;
+            });
+            out_lat = g_dev ? (float)(ctx + AUDIO_SAMPLES * 1000.0 / g_rate) : 0;
+        } }
 #endif
         { static int tl = -1; if (tl < 0) { const char *e = getenv("NGSID_TEST_LATENCY"); tl = e ? atoi(e) : 0; } if (tl > 0) out_lat = (float)tl; }      /* test hook: a latency in ms (like AirPlay) */
         vis_t *nh = (!g_hist && out_lat > 0) ? (vis_t *)calloc(VIS_HIST, sizeof(vis_t)) : NULL;      /* only where a latency is reported */

@@ -246,6 +246,17 @@ void gfx_frame_begin(int fw, int fh, int vx, int vy, int vw, int vh, float r, fl
 
 void gfx_set_params(float res_w, float res_h, float pxs) { params.res[0] = res_w; params.res[1] = res_h; params.pxs = pxs; }
 void gfx_set_texture(gfx_tex *t) { cur_tex = t; }
+void gfx_set_clip(float x, float y, float w, float h) {
+    if (!frame_ok) return;
+    MTLScissorRect r = { 0, 0, (NSUInteger)fb_w, (NSUInteger)fb_h };
+    if (w > 0 && h > 0) {
+        double x0 = vp_x + floor(x * params.pxs), y0 = (fb_h - vp_y - vp_h) + floor(y * params.pxs), x1 = x0 + ceil(w * params.pxs), y1 = y0 + ceil(h * params.pxs);   /* Metal counts y from the top */
+        if (x0 < 0) x0 = 0; if (y0 < 0) y0 = 0; if (x1 > fb_w) x1 = fb_w; if (y1 > fb_h) y1 = fb_h;
+        if (x1 <= x0 || y1 <= y0) { x0 = y0 = 0; x1 = y1 = 1; }      /* nothing visible: a 1 pixel rect (Metal needs a valid one) */
+        r = (MTLScissorRect){ (NSUInteger)x0, (NSUInteger)y0, (NSUInteger)(x1 - x0), (NSUInteger)(y1 - y0) };
+    }
+    [enc setScissorRect:r];
+}
 void gfx_set_additive(int on) { additive = on; }
 
 void gfx_draw(const gfx_vtx *v, int n) {

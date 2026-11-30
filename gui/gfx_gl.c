@@ -3,6 +3,7 @@
 #include "gfx.h"
 #include <stdio.h>
 #include <stdlib.h>
+#include <math.h>
 #ifdef __APPLE__
 #include <TargetConditionals.h>
 #endif
@@ -33,6 +34,7 @@ typedef long GLintptr;
 
 #define GL_COLOR_BUFFER_BIT 0x4000
 #define GL_BLEND 0x0BE2
+#define GL_SCISSOR_TEST 0x0C11
 #define GL_SRC_ALPHA 0x0302
 #define GL_ONE_MINUS_SRC_ALPHA 0x0303
 #define GL_ONE 1
@@ -114,6 +116,7 @@ typedef long GLintptr;
     X(void, glVertexAttribPointer, (GLuint, GLint, GLenum, unsigned char, GLsizei, const void *)) \
     X(void, glGenerateMipmap, (GLenum)) \
     X(void, glDisable, (GLenum)) \
+    X(void, glScissor, (GLint, GLint, GLsizei, GLsizei)) \
     X(void, glDepthFunc, (GLenum)) \
     X(void, glDepthMask, (unsigned char)) \
     X(void, glCullFace, (GLenum)) \
@@ -177,6 +180,7 @@ struct gfx_tex { GLuint id, fbo, depth; int w, h; };
 struct gfx_mesh { GLuint vao, vbo, ebo; int n; };
 
 static GLuint prog, vao, vbo;
+static float g_pxs = 1;                       /* pixels per view unit (gfx_set_clip) */
 static int g_vp[4];                          /* the viewport of the 2D pass (restored after a 3D pass) */
 static GLint u_res, u_pxs, u_tex;
 static SDL_GLContext ctx;
@@ -276,10 +280,19 @@ void gfx_frame_begin(int fw, int fh, int vx, int vy, int vw, int vh, float r, fl
 void gfx_set_params(float res_w, float res_h, float pxs) {
     glUniform2f(u_res, res_w, res_h);
     glUniform1f(u_pxs, pxs);
+    g_pxs = pxs;
     glUniform1i(u_tex, 0);
 }
 
 void gfx_set_texture(gfx_tex *t) { glBindTexture(GL_TEXTURE_2D, t->id); }
+
+void gfx_set_clip(float x, float y, float w, float h) {
+    if (w <= 0 || h <= 0) { glDisable(GL_SCISSOR_TEST); return; }
+    int px = g_vp[0] + (int)floorf(x * g_pxs), pw = (int)ceilf(w * g_pxs), ph = (int)ceilf(h * g_pxs);
+    int py = g_vp[1] + g_vp[3] - (int)floorf(y * g_pxs) - ph;                 /* GL counts y from the bottom */
+    glEnable(GL_SCISSOR_TEST);
+    glScissor(px, py, pw > 0 ? pw : 0, ph > 0 ? ph : 0);
+}
 
 void gfx_set_additive(int on) { glBlendFunc(GL_SRC_ALPHA, on ? GL_ONE : GL_ONE_MINUS_SRC_ALPHA); }
 

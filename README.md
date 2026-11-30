@@ -33,6 +33,19 @@ The first `make` downloads libresidfp 1.3.0 and libsidplayfp 3.1.2 (checksums ve
     make check           # runs the self-tests (no SDL2 needed)
     sudo make install    # optional, installs to /usr/local/bin (PREFIX=... to change)
 
+### Windows (cross build on Linux)
+
+Requirements: MinGW-w64 with C and C++ (`sudo pacman -S mingw-w64-gcc`, Debian/Ubuntu: `g++-mingw-w64-x86-64`) and SDL2 for MinGW:
+unpack `SDL2-devel-<version>-mingw.tar.gz` from the [SDL releases](https://github.com/libsdl-org/SDL/releases) into `build/win-deps/`.
+libresidfp and libsidplayfp are built for Windows from the same verified tarballs (in `third_party/win`).
+
+    make windows         # build/win/ngSid.exe + SDL2.dll
+    make windows-zip     # dist/ngSid-<version>-windows-x64.zip
+    wine build/win/ngSid.exe tune.sid
+
+Windows 10 (1903) or newer. Favorites and settings go to `%APPDATA%\ngsid`, the HVSC cache and `Songlengths.md5` to `%LOCALAPPDATA%\ngsid`.
+HVSC downloads use WinINet (no curl needed); an `ngsid://` link reaches a running ngSid over the named pipe `\\.\pipe\ngsid-<user>`.
+
 ## Use
 
     ./ngSid tune.sid          # or a folder, or drag and drop files onto the window

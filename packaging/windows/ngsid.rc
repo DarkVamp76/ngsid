@@ -1,0 +1,4 @@
+// ngSid for Windows: icon and manifest (UTF-8 code page, per monitor DPI)
+#include <winuser.h>
+1 ICON "ngsid.ico"
+CREATEPROCESS_MANIFEST_RESOURCE_ID RT_MANIFEST "ngsid.manifest"

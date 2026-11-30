@@ -1,4 +1,5 @@
 # build products
+dist/
 ngSid
 ngsid_test
 hvsc_test

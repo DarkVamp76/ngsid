@@ -13,8 +13,12 @@
 #include <strings.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+#ifdef _WIN32
+#include "win.h"
+#else
 #include <sys/wait.h>
 #include <unistd.h>
+#endif
 #ifdef __APPLE__
 #include <TargetConditionals.h>
 #endif
@@ -96,6 +100,14 @@ static int mkdir_p(char *path) {
 int ios_http_get(const char *url, const char *outfile, char **buf, size_t *len, int timeout_s, size_t max_body);
 static int run_curl(const char *url, const char *outfile, char **buf, size_t *len) {
     return ios_http_get(url, outfile, buf, len, 25, MAX_BODY) ? -1 : 0;
+}
+#elif defined(_WIN32)
+/* Windows: WinINet instead of the curl program (same contract: outfile, or a malloc'd buffer) */
+static int run_curl(const char *url, const char *outfile, char **buf, size_t *len) {
+    char *b = NULL; size_t n = 0;
+    int rc = win_http_get(url, outfile, outfile ? NULL : &b, outfile ? NULL : &n, 25, outfile ? 8000000 : MAX_BODY, "ngSid (+https://github.com/DarkVamp76/ngsid)");
+    if (!outfile && !rc) { *buf = b; *len = n; }
+    return rc ? -1 : 0;
 }
 #else
 /* Run curl. With outfile the body goes to that file, otherwise into a malloc'd buffer. */
@@ -521,6 +533,7 @@ static void *sl_thread(void *ud) {
     struct stat st;
     int have = !stat(path, &st) && st.st_size > 0;
     if (have && time(NULL) - st.st_mtime > 30L * 86400) {       /* HVSC is updated a few times a year: fetch it again after a month */
+        remove(old);                                           /* (Windows: rename does not replace a left-over .old) */
         rename(path, old);
         char got[700];
         if (hvsc_fetch("DOCUMENTS/Songlengths.md5", got, sizeof got)) rename(old, path);     /* offline: keep the old one */

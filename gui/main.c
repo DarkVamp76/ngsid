@@ -46,7 +46,9 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
-#if !defined(__EMSCRIPTEN__) && !defined(__APPLE__)
+#if defined(_WIN32)
+#include "win.h"
+#elif !defined(__EMSCRIPTEN__) && !defined(__APPLE__)
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <poll.h>
@@ -558,7 +560,14 @@ static int is_sid_name(const char *n) {
     return l > 4 && !strcasecmp(n + l - 4, ".sid");
 }
 
+#ifdef _WIN32
+/* Windows: paths from the command line and drag & drop come with '\\'; ngSid works with '/' (Windows takes both) */
+#define WIN_SLASH(path) char path##_w[PATH_MAX * 2]; snprintf(path##_w, sizeof path##_w, "%s", path); for (char *q_ = path##_w; *q_; q_++) if (*q_ == '\\') *q_ = '/'; path = path##_w
+#else
+#define WIN_SLASH(path) (void)0
+#endif
 static void add_file(const char *path) {
+    WIN_SLASH(path);
     pl = (entry *)realloc(pl, (size_t)(npl + 1) * sizeof *pl);
     pl[npl].path = strdup(path);
     pl[npl].rel = getenv("NGSID_TEST_REL") ? strdup(getenv("NGSID_TEST_REL")) : NULL;      /* test hook: a fake HVSC path (the link in the Info view) */
@@ -605,6 +614,7 @@ static void fav_add_raw(const char *rel) {
 static int cmp_entry(const void *a, const void *b) { return strcasecmp(((const entry *)a)->path, ((const entry *)b)->path); }
 
 static void add_path(const char *path, int depth) {
+    WIN_SLASH(path);
     struct stat st;
     if (stat(path, &st)) return;
     if (S_ISDIR(st.st_mode)) {
@@ -3105,6 +3115,12 @@ __attribute__((unused)) static int url_hvsc_path(const char *u, char *out, size_
 #if !defined(__EMSCRIPTEN__) && !defined(__APPLE__)
 /* ---- One ngSid for links: the "Open in ngSid" button of the web player opens ngsid://MUSICIANS/..., a running player takes the link over its socket (LINK <path>) ---- */
 static char g_link[768];                                             /* an HVSC path from a link, waiting for the main loop (a path ending in / is a folder) */
+#ifdef _WIN32
+/* Windows: a named pipe instead of the Unix socket */
+static int ipc_send_link(const char *path) { char msg[900]; int n = snprintf(msg, sizeof msg, "LINK %s\n", path); return win_ipc_send(msg, (size_t)n); }
+static void ipc_listen(void) { win_ipc_listen(); }
+static void ipc_close(void) { win_ipc_close(); }
+#else
 static int ipc_fd = -1; static char ipc_path[sizeof(((struct sockaddr_un *)0)->sun_path)];
 static void ipc_sockpath(void) {
     const char *r = getenv("XDG_RUNTIME_DIR"), *o = getenv("NGSID_SOCKET");
@@ -3126,13 +3142,20 @@ static void ipc_listen(void) {
     chmod(ipc_path, 0600); fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK); ipc_fd = fd;
 }
 static void ipc_close(void) { if (ipc_fd >= 0) { close(ipc_fd); ipc_fd = -1; unlink(ipc_path); } }
+#endif
 static void ipc_poll(void) {
+#ifndef _WIN32
     if (ipc_fd < 0) return;
+#endif
     for (int k = 0; k < 4; k++) {
+#ifdef _WIN32
+        char buf[1024]; if (win_ipc_read(buf, sizeof buf) <= 0) return;
+#else
         int c = accept(ipc_fd, NULL, NULL); if (c < 0) return;
         char buf[1024]; size_t n = 0; struct pollfd p = { c, POLLIN, 0 };
         while (n < sizeof buf - 1 && poll(&p, 1, 100) > 0) { ssize_t r = read(c, buf + n, sizeof buf - 1 - n); if (r <= 0) break; n += (size_t)r; }
         close(c); buf[n] = 0;
+#endif
         for (char *line = strtok(buf, "\n"); line; line = strtok(NULL, "\n"))
             if (!strncmp(line, "LINK ", 5)) { const char *lg = getenv("NGSID_IPC_LOG"); if (lg) { FILE *f = fopen(lg, "a"); if (f) { fprintf(f, "LINK %s\n", line + 5); fclose(f); } } snprintf(g_link, sizeof g_link, "%s", line + 5); }
         if (win) { SDL_RestoreWindow(win); SDL_RaiseWindow(win); }
@@ -3499,6 +3522,9 @@ static void iter(void) {
 int main(int argc, char **argv) {
     int first_song = 0;
     shot = NULL; shot_frames = 90;
+#ifdef _WIN32
+    win_env_init();                                   /* HOME, XDG_CONFIG_HOME, XDG_CACHE_HOME from the Windows user folders */
+#endif
     ngsid_config_default(&g_cfg);
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--pal")) g_pal_override = 1;

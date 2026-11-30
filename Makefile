@@ -183,3 +183,6 @@ distclean: clean
 	rm -rf third_party
 
 .PHONY: all deps install check clean distclean web web-deps
+
+# Windows cross build (make windows, make windows-zip)
+include packaging/windows/windows.mk

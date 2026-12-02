@@ -3568,7 +3568,6 @@ int main(int argc, char **argv) {
     SDL_SetHint(SDL_HINT_IOS_HIDE_HOME_INDICATOR, "1");
 #endif
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_EVENTS)) { fprintf(stderr, "SDL: %s\n", SDL_GetError()); return 1; }
-    hvsc_songlen_start();                                             /* the HVSC song lengths (background thread; web: asked per tune) */
     gfx_window_attrs();
     int test_w = 1280, test_h = 860;                                  /* test hook: NGSID_TEST_SIZE="w,h" (whole numbers), e.g. 400,860 for a phone */
     { const char *e = getenv("NGSID_TEST_SIZE"); int a, b; if (e && sscanf(e, "%d,%d", &a, &b) == 2 && a >= 200 && b >= 200) { test_w = a; test_h = b; } }
@@ -3626,6 +3625,7 @@ int main(int argc, char **argv) {
         if (h && *h) { snprintf(cp, sizeof cp, "%s/Library/Application Support", h); setenv("XDG_CONFIG_HOME", cp, 1); }   /* favorites.txt and lastfav.txt: the top folder of the container is not writable on iOS */
     }
 #endif
+    hvsc_songlen_start();                                             /* the HVSC song lengths (background thread; web: asked per tune); after the iOS block above: it needs XDG_CACHE_HOME */
     fav_load();
     if (getenv("NGSID_TEST_FAV")) fav_mode = 1;                     /* test hook: start with the FAV tab */
     if (getenv("NGSID_TEST_BROWSE")) { browse = 1; fav_mode = 0; job_start(0, getenv("NGSID_TEST_BROWSE")); }     /* test hook: start in the HVSC browser, in this folder (e.g. MUSICIANS/H/Hubbard_Rob/) */

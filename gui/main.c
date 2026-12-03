@@ -1051,9 +1051,9 @@ static void u64_toggle(void) {                         /* key U: the sound comes
     snprintf(toast_txt, sizeof toast_txt, "C64 Ultimate: not in this version"); toast_t = 2.5f;
 #endif
 }
-static void c64_click(void) {                          /* the turning C64 in the header */
+static void c64_click(void) {                          /* the turning C64 in the header: the setup (where it exists, else commodore.net) */
 #if U64_OK
-    u64_toggle();
+    opt_show(0);
 #else
     open_url("https://commodore.net/computer/");
 #endif
@@ -1915,7 +1915,7 @@ static void draw_options(void) {
     if (opt_click && !(opt_cx >= px && opt_cx < px + W && opt_cy >= py && opt_cy < py + H)) { opt_open = 0; opt_edit = 0; SDL_StopTextInput(); opt_click = 0; return; }       /* a click outside closes */
     rect(0, 0, view_w, view_h, alpha(BG0, 0.62f));
     rrect(px - 1, py - 1, W + 2, H + 2, 15, alpha(EDGE, 0.9f)); rrect(px, py, W, H, 14, CARDHI);
-    text(px + 26, py + 22, 22, TXT, "OPTIONS");
+    text(px + 26, py + 22, 22, TXT, "SETUP");
     float xx = px + W - 52, xy = py + 16; int xh = hit(xx, xy, 32, 32);
     rrect(xx, xy, 32, 32, 9, alpha(xh ? VC[0] : EDGE, xh ? 0.30f : 0.35f));
     text(xx + 11, xy + 6, 18, xh ? TXT : DIM, "x");
@@ -2712,7 +2712,7 @@ static void draw_ui(const vis_t *vs, double t, double dt) {
         const float u64w = tbadge ? fmaxf(text_width("C64 ULTIMATE", 15), text_width("REAL HARDWARE", 11)) + 46 : 0;      /* the badge next to the title: the sound comes from the real machine */
         if (tbadge) tmax -= u64w + 18;
         /* the C64 that goes with the chip model (6581: transparent purple, 8580: the one with the lit keys): turned 22.5 degrees,
-           in the middle between the title and the SID chip(s); a click switches the sound to the C64 Ultimate (where that exists, else it opens commodore.net) */
+           in the middle between the title and the SID chip(s); a click opens the setup (where that exists, else commodore.net); a click on the SID chip switches the sound to the C64 Ultimate */
         const float c64ang = 0.392699f;                    /* 22.5 degrees */
         int c64i = tn && tn->model[0] ? (tn->model[0] == 8580 ? 1 : 0) : -1;
         float c64h = 48, c64w = 0, c64bb = 0;
@@ -2789,6 +2789,13 @@ static void draw_ui(const vis_t *vs, double t, double dt) {
             }
             float ch = cwid * 0.40f, y0 = hy + (cwid > 150 ? 12 : 16);   /* small chips end above the tag row */
             if (cwid > 150 && ch > hh - 26) ch = hh - 26;
+#if U64_OK
+            if (!u64_on) {                                      /* a click on the chip(s): the sound comes from the real machine */
+                float tot2 = cwid * (float)nch + cgap * (float)(nch - 1), ay0 = y0 - 6, ah0 = ch + 14;
+                if (hit(chipL - 4, ay0, tot2 + 8, ah0)) rrect(chipL - 4, ay0, tot2 + 8, ah0, 10, alpha(OKC, 0.22f));
+                if (clicked(chipL - 4, ay0, tot2 + 8, ah0)) { u64_toggle(); click = 0; }
+            }
+#endif
             if (u64_on) {                                       /* "we play on the real one": the logo where the pulsing chip would be */
                 float lw = chipR - chipL, lh = hh - 26, lx = chipL, ly = hy + 13;
                 float pu = 0.5f + 0.5f * sinf((float)SDL_GetTicks() * 0.004f);
@@ -2936,11 +2943,12 @@ static void draw_ui(const vis_t *vs, double t, double dt) {
             }
         }
 #if U64_OK
-        {   float gx = bx + bw - 22 - 170 - 44 - 50, gs = 34; int gh = hit(gx, cy - gs / 2, gs, gs);       /* the options: three sliders */
+        {   float gx = bx + bw - 22 - 170 - 44 - 112, gs = 34; int gh = hit(gx, cy - gs / 2, gs + 62, gs);       /* the setup: three sliders and its name */
+            text(gx + gs + 8, cy - 7, 12, gh ? TXT : DIM, "SETUP");
             rrect(gx, cy - gs / 2, gs, gs, 10, alpha(gh ? VC[0] : EDGE, gh ? 0.30f : 0.35f));
             col gc = gh ? TXT : DIM;
             for (int k = 0; k < 3; k++) { float yy = cy - 8 + (float)k * 8; rect(gx + 8, yy, gs - 16, 2, gc); rrect(gx + 10 + (float)((k * 7 + 3) % 12), yy - 3, 6, 8, 3, gc); }
-            if (clicked(gx, cy - gs / 2, gs, gs)) { opt_show(0); click = 0; }
+            if (clicked(gx, cy - gs / 2, gs + 62, gs)) { opt_show(0); click = 0; }
         }
 #endif
         text(bx + 190, cy - 16, 11, FAINT, "Space pause  \xb7  Left/Right song  \xb7  Up/Down file");

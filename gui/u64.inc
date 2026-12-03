@@ -357,7 +357,7 @@ static void u64_save_host(void) {                                               
     if (!u64_cfgdir[0]) return;
     char p[1000]; snprintf(p, sizeof p, "%s/c64u.txt", u64_cfgdir);
     FILE *f = fopen(p, "w"); if (!f) return;
-    fprintf(f, "%s\nlead=%d\n", u64_host, u64_lead_ms); fclose(f);
+    fprintf(f, "%s\nlead=%d\nxfade=%d\n", u64_host, u64_lead_ms, g_xfade); fclose(f);
 }
 static void u64_start_worker(void) {
     if (u64_started) return;
@@ -455,5 +455,6 @@ static void u64_configure(const char *cfgdir) {
     char l[128] = "";
     if (fgets(l, sizeof l, f)) { l[strcspn(l, "\r\n \t")] = 0; snprintf(u64_host, sizeof u64_host, "%s", l); }
     if (fgets(l, sizeof l, f) && !strncmp(l, "lead=", 5) && !(le && *le)) { int v = atoi(l + 5); if (v >= -3000 && v <= 2000) u64_lead_ms = v; }
+    if (fgets(l, sizeof l, f) && !strncmp(l, "xfade=", 6)) g_xfade = atoi(l + 6) != 0;
     fclose(f);
 }

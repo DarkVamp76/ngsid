@@ -347,8 +347,16 @@ static void audio_cb(void *ud, Uint8 *stream, int len) {
     static double dc[2] = { 0, 0 };
     int16_t *out = (int16_t *)stream;
     int frames = len / 4;
+    static int was_hold, lead_left;
     while (frames > 0) {
         tune_t *t = g_tune;
+        if (u64_hold) was_hold = 1;
+        else if (was_hold) { was_hold = 0; lead_left = u64_on ? (int)((int64_t)u64_lead_ms * g_rate / 1000) : 0; }     /* the machine already plays: the display catches up */
+        if (lead_left < 0 && u64_on && !g_paused) {           /* negative lead: the display starts later than the answer */
+            int w = -lead_left < frames ? -lead_left : frames;
+            memset(out, 0, (size_t)w * 4); out += w * 2; frames -= w; lead_left += w;
+            continue;
+        }
         if (!t || !t->e || g_paused || u64_hold || engine_error(t->e)) {
             memset(out, 0, (size_t)frames * 4);
             g_vis.running = 0;
@@ -398,6 +406,7 @@ static void audio_cb(void *ud, Uint8 *stream, int len) {
             }
             if (!have) { memset(out, 0, (size_t)frames * 4); return; }
         }
+        if (lead_left > 0 && u64_on) { lead_left -= have; pos = have; continue; }          /* this block is only for the display: no sound is made anyway */
         int n = have - pos < frames ? have - pos : frames;
         if (u64_on) memset(out, 0, (size_t)n * 4); else memcpy(out, stage + pos * 2, (size_t)n * 4);      /* the C64 Ultimate makes the sound; the engine runs on for the display */
         out += n * 2; pos += n; frames -= n;
@@ -3451,6 +3460,13 @@ static void iter(void) {
 #endif
                 case SDLK_SPACE: g_paused = !g_paused; break;
                 case SDLK_u: u64_toggle(); break;
+                case SDLK_COMMA: case SDLK_PERIOD:
+                    if (u64_on) {                              /* display against the real machine: "," = runs further ahead, "." = less; applies from the next tune */
+                        int v = u64_lead_ms + (e.key.keysym.sym == SDLK_COMMA ? 50 : -50);
+                        u64_lead_ms = v < -1000 ? -1000 : v > 2000 ? 2000 : v; u64_save_host();
+                        snprintf(toast_txt, sizeof toast_txt, "Display lead: %d ms (next tune)", u64_lead_ms); toast_t = 2.5f;
+                    }
+                    break;
                 case SDLK_o: opt_show(0); break;
                 case SDLK_PAUSE:
 #if defined(__APPLE__) && TARGET_OS_TV

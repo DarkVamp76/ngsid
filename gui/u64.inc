@@ -42,6 +42,7 @@ static void u64_net_init(void) {}
 static char u64_host[128];                 /* empty: not configured */
 static int u64_on;                         /* 1: the tune is sent to the C64 Ultimate and the local sound is muted */
 static volatile int u64_err;               /* a request failed: the UI shows it once */
+static volatile int u64_lead_ms = 150;     /* the real machine starts to sound before its answer arrives: the display runs this far ahead (keys , and . change it, c64u.txt line 2) */
 static volatile int u64_hold;              /* 1 from handing a tune over until the machine has answered: the local engine waits, so the display starts with the hardware */
 static volatile int u64_stat;              /* the options menu: 0 unknown, 1 asking, 2 answered, 3 not reachable */
 static char u64_stat_txt[96];              /* "C64 Ultimate, firmware 1.2.1" */
@@ -355,7 +356,7 @@ static void u64_save_host(void) {                                               
     if (!u64_cfgdir[0]) return;
     char p[1000]; snprintf(p, sizeof p, "%s/c64u.txt", u64_cfgdir);
     FILE *f = fopen(p, "w"); if (!f) return;
-    fprintf(f, "%s\n", u64_host); fclose(f);
+    fprintf(f, "%s\nlead=%d\n", u64_host, u64_lead_ms); fclose(f);
 }
 static void u64_start_worker(void) {
     if (u64_started) return;
@@ -444,6 +445,7 @@ static void u64_route_get(char *out, size_t cap) {                          /* t
 static void u64_configure(const char *cfgdir) {
     if (cfgdir) snprintf(u64_cfgdir, sizeof u64_cfgdir, "%s", cfgdir);
     const char *e = getenv("NGSID_C64U");
+    const char *le = getenv("NGSID_U64_LEAD"); if (le && *le) u64_lead_ms = atoi(le);
     if (e && *e) { snprintf(u64_host, sizeof u64_host, "%s", e); return; }
     if (!cfgdir) return;
     char p[1000]; snprintf(p, sizeof p, "%s/c64u.txt", cfgdir);
@@ -451,5 +453,6 @@ static void u64_configure(const char *cfgdir) {
     if (!f) return;
     char l[128] = "";
     if (fgets(l, sizeof l, f)) { l[strcspn(l, "\r\n \t")] = 0; snprintf(u64_host, sizeof u64_host, "%s", l); }
+    if (fgets(l, sizeof l, f) && !strncmp(l, "lead=", 5) && !(le && *le)) { int v = atoi(l + 5); if (v >= -1000 && v <= 2000) u64_lead_ms = v; }
     fclose(f);
 }

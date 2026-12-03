@@ -328,6 +328,7 @@ static int g_pal_override = -1;
 static int g_sid_model = -1;      /* -1 = from the tune */
 static unsigned g_mute;
 static float g_vol = 0.8f;
+#include "u64.inc"                                    /* the C64 Ultimate as the sound output (desktop) */
 static int g_paused;
 static tune_t *g_tune;      /* swapped under SDL_LockAudioDevice */
 static vis_t g_vis;
@@ -348,7 +349,7 @@ static void audio_cb(void *ud, Uint8 *stream, int len) {
     int frames = len / 4;
     while (frames > 0) {
         tune_t *t = g_tune;
-        if (!t || !t->e || g_paused || engine_error(t->e)) {
+        if (!t || !t->e || g_paused || u64_hold || engine_error(t->e)) {
             memset(out, 0, (size_t)frames * 4);
             g_vis.running = 0;
             return;
@@ -398,7 +399,7 @@ static void audio_cb(void *ud, Uint8 *stream, int len) {
             if (!have) { memset(out, 0, (size_t)frames * 4); return; }
         }
         int n = have - pos < frames ? have - pos : frames;
-        memcpy(out, stage + pos * 2, (size_t)n * 4);
+        if (u64_on) memset(out, 0, (size_t)n * 4); else memcpy(out, stage + pos * 2, (size_t)n * 4);      /* the C64 Ultimate makes the sound; the engine runs on for the display */
         out += n * 2; pos += n; frames -= n;
     }
 }
@@ -519,6 +520,7 @@ static int tune_load(const char *path, int song, tune_t **out_info) {
         else snprintf(g_error, sizeof g_error, "init: %s", emsg);
         /* keep the header data for display, but nothing to play */
     }
+    if (u64_on && u64_started_ok()) u64_hold = 1;       /* the engine waits for the C64 Ultimate (see u64.inc) */
     if (g_dev) SDL_LockAudioDevice(g_dev);
     tune_t *old = g_tune;
     g_tune = t;
@@ -526,6 +528,7 @@ static int tune_load(const char *path, int song, tune_t **out_info) {
     g_hist_n = 0;
     if (g_dev) SDL_UnlockAudioDevice(g_dev);
     tune_free(old);
+    u64_play(t->buf, t->len, song, &t->info);                    /* the real machine plays it too, if it is the output */
     (void)out_info;
     return t->e ? 0 : -1;
 }
@@ -1030,6 +1033,30 @@ static int click, clickx, clicky, mouse_down, vol_drag;
 static int rclick, rclickx, rclicky;                       /* right mouse button */
 static int ctx_on; static float ctx_x, ctx_y; static char ctx_rel[800];   /* context menu (Share / Info) of an HVSC tune */
 static float toast_t; static char toast_txt[48];
+static void c64_click(void);
+static void open_url(const char *url);
+static void u64_toggle(void) {                         /* key U: the sound comes from the C64 Ultimate / from here */
+#if U64_OK
+    if (!u64_host[0]) { snprintf(toast_txt, sizeof toast_txt, "C64 Ultimate: set NGSID_C64U or c64u.txt"); toast_t = 3.0f; return; }
+    u64_on = !u64_on;
+    if (u64_on) {
+        u64_start_worker();
+        u64_want_pause = 0; u64_sent_pause = 0;
+        if (g_tune) u64_play(g_tune->buf, g_tune->len, g_tune->song, &g_tune->info);
+        snprintf(toast_txt, sizeof toast_txt, "Sound from the C64 Ultimate");
+    } else { u64_stop_now(); u64_vol_seen = -1; snprintf(toast_txt, sizeof toast_txt, "Sound from this computer"); }
+    toast_t = 2.5f;
+#else
+    snprintf(toast_txt, sizeof toast_txt, "C64 Ultimate: not in this version"); toast_t = 2.5f;
+#endif
+}
+static void c64_click(void) {                          /* the turning C64 in the header */
+#if U64_OK
+    u64_toggle();
+#else
+    open_url("https://commodore.net/computer/");
+#endif
+}
 #define CTX_W 150.0f
 #define CTX_ROW 30.0f
 static int ctx_n(void) { size_t l = strlen(ctx_rel); return l && ctx_rel[l - 1] == '/' ? 2 : 3; }   /* a folder has no Favorite item */
@@ -2197,7 +2224,7 @@ static void draw_ui_portrait(const vis_t *vs, double t, double dt) {
                 int hv = c64_hit(mx, my, ccx, ccy, cw, ch, ang);
                 float grow = hv ? 1.08f : 1.0f;
                 if (!c64d_header(ci, ccx, ccy, cw * grow * 1.5f, ch * grow * 1.5f, (float)dt)) draw_c64(ci, ccx, ccy, cw * grow, ch * grow, ang, 1.0f);
-                if (click && c64_hit((float)clickx, (float)clicky, ccx, ccy, cw, ch, ang)) { open_url("https://commodore.net/computer/"); click = 0; }
+                if (click && c64_hit((float)clickx, (float)clicky, ccx, ccy, cw, ch, ang)) { c64_click(); click = 0; }
             }
         }
         text(M + 16, hy + 10, tsize, TXT, title);
@@ -2577,8 +2604,10 @@ static void draw_ui(const vis_t *vs, double t, double dt) {
 
         float tmax = (nch ? chipL - 16 : ax + aw - 220 + 0) - (ax + 22);
         if (!nch) tmax = aw - 220;
+        const float u64w = u64_on ? fmaxf(text_width("C64 ULTIMATE", 15), text_width("REAL HARDWARE", 11)) + 46 : 0;      /* the badge next to the title: the sound comes from the real machine */
+        if (u64_on) tmax -= u64w + 18;
         /* the C64 that goes with the chip model (6581: transparent purple, 8580: the one with the lit keys): turned 22.5 degrees,
-           in the middle between the title and the SID chip(s); a click opens commodore.net */
+           in the middle between the title and the SID chip(s); a click switches the sound to the C64 Ultimate (where that exists, else it opens commodore.net) */
         const float c64ang = 0.392699f;                    /* 22.5 degrees */
         int c64i = tn && tn->model[0] ? (tn->model[0] == 8580 ? 1 : 0) : -1;
         float c64h = 48, c64w = 0, c64bb = 0;
@@ -2591,7 +2620,7 @@ static void draw_ui(const vis_t *vs, double t, double dt) {
         float tsize = 32;
         while (tsize > 18 && text_width(title, tsize) > tmax) tsize -= 2;
         if (c64i >= 0) {          /* drawn first: the title, subtitle and tags stay readable on top of it */
-            float tw = text_width(title, tsize), sw = text_width(sub, 16);      /* right behind the longer of title and subtitle line */
+            float tw = text_width(title, tsize) + (u64_on ? u64w + 18 : 0), sw = text_width(sub, 16);      /* right behind the longer of title (with the badge) and subtitle line */
             if (sw > tw) tw = sw;
             if (tw > tmax) tw = tmax;
             float lft = ax + 22 + tw + 12 + c64bb / 2;                          /* the leftmost place: right behind the text */
@@ -2602,9 +2631,19 @@ static void draw_ui(const vis_t *vs, double t, double dt) {
             int hv = c64_hit(mx, my, ccx, ccy, c64w, c64h, c64ang);
             float grow = hv ? 1.08f : 1.0f;
             if (!c64d_header(c64i, ccx, ccy, c64w * grow * 1.5f, c64h * grow * 1.5f, (float)dt)) draw_c64(c64i, ccx, ccy, c64w * grow, c64h * grow, c64ang, 1.0f);      /* the 3D one turns all the way round */
-            if (click && c64_hit((float)clickx, (float)clicky, ccx, ccy, c64w, c64h, c64ang)) { open_url("https://commodore.net/computer/"); click = 0; }
+            if (click && c64_hit((float)clickx, (float)clicky, ccx, ccy, c64w, c64h, c64ang)) { c64_click(); click = 0; }
         }
         text(ax + 22, hy + 14, tsize, TXT, title);
+        if (u64_on) {                                         /* "we play on the real one": a green badge right behind the title, its dot breathes */
+            float bx = ax + 22 + text_width(title, tsize) + 18, bh = 38, by = hy + 14 + tsize * 0.58f - bh / 2;
+            float pu = 0.5f + 0.5f * sinf((float)SDL_GetTicks() * 0.004f);
+            set_additive(1); blob(bx + 19, by + bh / 2, 13, alpha(OKC, 0.30f + 0.30f * pu)); set_additive(0);
+            rrect(bx, by, u64w, bh, 10, alpha(OKC, 0.20f));
+            rrect(bx + 14, by + bh / 2 - 5, 10, 10, 5, OKC);
+            text(bx + 34, by + 4, 15, OKC, "C64 ULTIMATE");
+            text(bx + 34, by + 22, 11, alpha(OKC, 0.85f), "REAL HARDWARE");
+            if (clicked(bx, by, u64w, bh)) { u64_toggle(); click = 0; }              /* a click on it switches back to this computer */
+        }
         if (g_error[0]) {       /* in place of the subtitle (author, year), so it never overlaps the line */
             char em[160]; snprintf(em, sizeof em, "%s", g_error);
             fit_text(em, tmax, 14);
@@ -3270,6 +3309,7 @@ static void iter(void) {
                 case SDLK_ESCAPE: running = 0; break;
 #endif
                 case SDLK_SPACE: g_paused = !g_paused; break;
+                case SDLK_u: u64_toggle(); break;
                 case SDLK_PAUSE:
 #if defined(__APPLE__) && TARGET_OS_TV
                     tv_press_toggle();
@@ -3316,6 +3356,9 @@ static void iter(void) {
             }
         }
         song_end_check();
+        u64_pause_sync(g_paused);
+        u64_volume_sync(g_vol);
+        if (u64_err) { u64_err = 0; snprintf(toast_txt, sizeof toast_txt, "C64 Ultimate: no answer"); toast_t = 3.0f; }
 #if defined(__APPLE__) && TARGET_OS_IPHONE
         ios_media_sync();
         if (g_bg) { job_poll(); SDL_Delay(100); return; }   /* in the background: no drawing, the sound goes on (and a tune fetched for CarPlay / the next button starts) */
@@ -3529,6 +3572,9 @@ int main(int argc, char **argv) {
     win_env_init();                                   /* HOME, XDG_CONFIG_HOME, XDG_CACHE_HOME from the Windows user folders */
 #endif
     ngsid_config_default(&g_cfg);
+#if U64_OK
+    { char fp[1000]; if (!fav_file(fp, sizeof fp, 0)) { char *sl = strrchr(fp, '/'); if (sl) *sl = 0; u64_configure(fp); } else u64_configure(NULL); }
+#endif
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--pal")) g_pal_override = 1;
         else if (!strcmp(argv[i], "--ntsc")) g_pal_override = 0;
@@ -3632,6 +3678,7 @@ int main(int argc, char **argv) {
     if (getenv("NGSID_TEST_ORB")) g_orb = 1;                        /* test hook: start with the orb instead of the voices */
     if (getenv("NGSID_TEST_NOTES")) g_orb = 2;                      /* test hook: start with the notes */
     if (getenv("NGSID_TEST_INFO")) g_orb = 3;                       /* test hook: start with the info view */
+    if (getenv("NGSID_TEST_U64BADGE")) u64_on = 1;                  /* test hook: the C64 Ultimate badge without a machine (no worker: nothing is sent) */
     if (getenv("NGSID_TEST_TOGGLE")) fav_toggle(getenv("NGSID_TEST_TOGGLE"));   /* test hook: favorite on / off for this HVSC path at the start */
     if (getenv("NGSID_TEST_CTX") && nfav) { snprintf(ctx_rel, sizeof ctx_rel, "%s", fav[atoi(getenv("NGSID_TEST_CTX")) % nfav].rel); ctx_on = 1; ctx_x = 60; ctx_y = 60; }   /* test hook: the open context menu */
     fav_last_load();
@@ -3671,6 +3718,7 @@ int main(int argc, char **argv) {
 #else
     while (running) iter();
 #endif
+    u64_finish();                                                     /* the C64 Ultimate gets its settings back */
     if (g_dev) { SDL_CloseAudioDevice(g_dev); }
     tune_free(g_tune);
     gfx_shutdown();

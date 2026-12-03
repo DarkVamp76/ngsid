@@ -141,7 +141,8 @@ static void draw_info(float x, float y, float w, float h, float dtf) {
     const int narrow = w < 520;                                      /* upright phone: the picture on top (the full width), the table below it (the full width too) */
     float bw = narrow ? w - 16 : w * 0.5f; if (bw > 640) bw = 640;
     float px = x + 8, py = y + 26, pw = bw, ph = narrow ? fminf(h * 0.36f, 180.0f) : h - 34;
-    int rows0 = 9 + (tn->info.sid2 ? 1 : 0) + (cur >= 0 && cur < npl && pl[cur].rel ? 1 : 0);
+    int u64row = u64_on;
+    int rows0 = 9 + u64row + (tn->info.sid2 ? 1 : 0) + (cur >= 0 && cur < npl && pl[cur].rel ? 1 : 0);
     if (narrow) { float mx = h - 26 - 12 - 8 - 0.62f * ((float)rows0 * 28.0f + 60.0f); if (ph > mx) ph = mx; if (ph < 60) ph = 60; }      /* the picture gets what the table does not need */
     C64Gl *g = &c64gl[mi];
     c64d_setup(mi);
@@ -159,7 +160,7 @@ static void draw_info(float x, float y, float w, float h, float dtf) {
     /* the table on the right */
     float rx = narrow ? x + 18 : x + bw + 14, rw = narrow ? w - 36 : w - bw - 14 - 24;
     char b[260], b2[80];
-    int rows = 10 + (tn->info.sid2 ? 1 : 0) + (cur >= 0 && cur < npl && pl[cur].rel ? 1 : 0);
+    int rows = 10 + u64row + (tn->info.sid2 ? 1 : 0) + (cur >= 0 && cur < npl && pl[cur].rel ? 1 : 0);
     float k = ((narrow ? h - 26 - ph - 12 : h - 52)) / ((float)rows * 28.0f + 60.0f); if (k > 1.25f) k = 1.25f; if (k < 0.6f) k = 0.6f;
     float need = 40 * k + 12 * k + rows * 28 * k;
     float ty = narrow ? py + ph + 8 : y + (h - need) / 2; if (ty < y + 26) ty = y + 26;
@@ -177,6 +178,10 @@ static void draw_info(float x, float y, float w, float h, float dtf) {
     b[0] = 0;
     for (int i = 0; i < tn->nsid && i < 3; i++) { snprintf(b2, sizeof b2, "%s%s", i ? " + " : "", c64d_chip(tn->model[i])); strncat(b, b2, sizeof b - strlen(b) - 1); }
     ty = c64d_row(rx, ty, rw, k, "SID CHIP", b[0] ? b : c64d_chip(6581), VC[2]);
+    if (u64_on) {                                                          /* the C64 Ultimate plays: on which of its SIDs */
+        char rt[96]; u64_route_get(rt, sizeof rt);
+        ty = c64d_row(rx, ty, rw, k, "PLAYS ON", rt[0] ? rt : "C64 ULTIMATE ...", OKC);
+    }
     snprintf(b, sizeof b, "%d  (start %d, playing %d)", tn->info.songs, tn->info.start_song, tn->song);
     ty = c64d_row(rx, ty, rw, k, "SONGS", b, TXT);
     {   int known = 0, ms = tune_len_ms(g_tune, &known);                    /* the length of the playing sub tune */

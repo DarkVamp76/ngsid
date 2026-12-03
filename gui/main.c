@@ -3461,9 +3461,9 @@ static void iter(void) {
                 case SDLK_SPACE: g_paused = !g_paused; break;
                 case SDLK_u: u64_toggle(); break;
                 case SDLK_COMMA: case SDLK_PERIOD:
-                    if (u64_on) {                              /* display against the real machine: "," = runs further ahead, "." = less; applies from the next tune */
+                    if (u64_on && !e.key.repeat) {             /* one step per key press (no auto-repeat). display against the real machine: "," = runs further ahead, "." = less; applies from the next tune */
                         int v = u64_lead_ms + (e.key.keysym.sym == SDLK_COMMA ? 50 : -50);
-                        u64_lead_ms = v < -1000 ? -1000 : v > 2000 ? 2000 : v; u64_save_host();
+                        u64_lead_ms = v < -3000 ? -3000 : v > 2000 ? 2000 : v; u64_save_host();
                         snprintf(toast_txt, sizeof toast_txt, "Display lead: %d ms (next tune)", u64_lead_ms); toast_t = 2.5f;
                     }
                     break;

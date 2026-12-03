@@ -347,8 +347,16 @@ static void audio_cb(void *ud, Uint8 *stream, int len) {
     static double dc[2] = { 0, 0 };
     int16_t *out = (int16_t *)stream;
     int frames = len / 4;
+    static int was_hold, lead_left;
     while (frames > 0) {
         tune_t *t = g_tune;
+        if (u64_hold) was_hold = 1;
+        else if (was_hold) { was_hold = 0; lead_left = u64_on ? (int)((int64_t)(u64_lead_ms + (t && t->info.rsid ? u64_lead_rsid : 0)) * g_rate / 1000) : 0; }     /* the machine already plays: the display catches up */
+        if (lead_left < 0 && u64_on && !g_paused) {           /* negative lead: the display starts later than the answer */
+            int w = -lead_left < frames ? -lead_left : frames;
+            memset(out, 0, (size_t)w * 4); out += w * 2; frames -= w; lead_left += w;
+            continue;
+        }
         if (!t || !t->e || g_paused || u64_hold || engine_error(t->e)) {
             memset(out, 0, (size_t)frames * 4);
             g_vis.running = 0;
@@ -398,10 +406,62 @@ static void audio_cb(void *ud, Uint8 *stream, int len) {
             }
             if (!have) { memset(out, 0, (size_t)frames * 4); return; }
         }
+        if (lead_left > 0 && u64_on) { lead_left -= have; pos = have; continue; }          /* this block is only for the display: no sound is made anyway */
         int n = have - pos < frames ? have - pos : frames;
         if (u64_on) memset(out, 0, (size_t)n * 4); else memcpy(out, stage + pos * 2, (size_t)n * 4);      /* the C64 Ultimate makes the sound; the engine runs on for the display */
         out += n * 2; pos += n; frames -= n;
     }
+}
+
+
+/* ---- test tool (NGSID_TEST_MIC=1): measure the sync against the real machine. The microphone hears the C64 Ultimate, the picture flashes white when voice 1 of the test tune
+ * (Sync_Test.sid) gates on; both times are paired and the lead that would be right is printed. Off unless the variable is set. */
+#define TM_MAX 64
+static int tm_on;
+static double tm_flash[TM_MAX], tm_mic[TM_MAX]; static volatile int tm_nf, tm_nm; static double tm_t0;
+static double tm_now(void) { return (double)SDL_GetPerformanceCounter() / (double)SDL_GetPerformanceFrequency(); }
+static double tm_pause_at, tm_resume_at;                                     /* test: the pause window (tm_now clock), 0 = none */
+static void tm_seg(const char *name, double lo, double hi) {
+    double d[TM_MAX]; int n = 0;
+    for (int i = 0; i < tm_nf; i++) {
+        if (tm_flash[i] < lo || tm_flash[i] >= hi) continue;
+        int bj = -1; double bd = 9;
+        for (int j = 0; j < tm_nm; j++) { double x = tm_flash[i] - tm_mic[j]; if (fabs(x) < fabs(bd)) { bd = x; bj = j; } }   /* the beats are 2 s apart: +-1 s is unambiguous */
+        if (bj >= 0 && fabs(bd) < 1.0) d[n++] = bd * 1000.0;
+    }
+    if (n < 1) { fprintf(stderr, "SYNC %s: no pairs\n", name); return; }
+    for (int i = 0; i < n; i++) for (int j = i + 1; j < n; j++) if (d[j] < d[i]) { double t = d[i]; d[i] = d[j]; d[j] = t; }
+    fprintf(stderr, "SYNC %s: picture later than sound by %.0f ms (median of %d, spread %.0f..%.0f)\n", name, d[n / 2], n, d[0], d[n - 1]);
+}
+static void tm_report(void) {
+    fprintf(stderr, "SYNC: %d flashes, %d sound onsets, lead %d ms\n", (int)tm_nf, (int)tm_nm, u64_lead_ms);
+    double end = tm_now() + 1;
+    if (tm_pause_at > 0) { tm_seg("before the pause", tm_t0 + 4.0, tm_pause_at); tm_seg("after resume", tm_resume_at + 4.0, end); }
+    else tm_seg("whole run", tm_t0 + 4.0, end);
+    fflush(stderr);
+}
+static void tm_reset(void) { if (!tm_on) return; tm_nf = tm_nm = 0; tm_t0 = tm_now(); }
+static void tm_flash_edge(int on) {
+    static int last; if (!tm_on) return;
+    if (on && !last && tm_nf < TM_MAX) { tm_flash[tm_nf] = tm_now(); tm_nf = tm_nf + 1; }
+    last = on;
+}
+static void tm_cb(void *ud, Uint8 *stream, int len) {
+    (void)ud; const int16_t *x = (const int16_t *)stream; int n = len / 2; double tnow = tm_now();
+    static double floorv = 0.0002, last_on = -9; const int blk = 48;                 /* 1 ms blocks at 48 kHz */
+    for (int i = 0; i + blk <= n; i += blk) {
+        double e = 0; for (int j = 0; j < blk; j++) { double v = x[i + j] / 32768.0; e += v * v; } e = sqrt(e / blk);
+        double t = tnow - (double)(n - i) / 48000.0;
+        if (e < floorv) floorv = e; else floorv += (e - floorv) * 0.0002;
+        if (e > floorv * 8 + 0.0004 && t - last_on > 0.4 && t > tm_t0 && tm_nm < TM_MAX) { tm_mic[tm_nm] = t; tm_nm = tm_nm + 1; last_on = t; }
+    }
+}
+static void tm_start(void) {
+    if (!getenv("NGSID_TEST_MIC")) return;
+    SDL_AudioSpec want, have; SDL_zero(want); want.freq = 48000; want.format = AUDIO_S16SYS; want.channels = 1; want.samples = 256; want.callback = tm_cb;
+    SDL_AudioDeviceID d = SDL_OpenAudioDevice(NULL, 1, &want, &have, 0);
+    if (!d) { fprintf(stderr, "SYNC: no microphone: %s\n", SDL_GetError()); return; }
+    tm_on = 1; tm_t0 = tm_now(); SDL_PauseAudioDevice(d, 0); fprintf(stderr, "SYNC: microphone open (%d Hz)\n", have.freq);
 }
 
 /* Mute mask: voice N of every SID, and the digi channel (bit 3). */
@@ -520,6 +580,7 @@ static int tune_load(const char *path, int song, tune_t **out_info) {
         else snprintf(g_error, sizeof g_error, "init: %s", emsg);
         /* keep the header data for display, but nothing to play */
     }
+    tm_reset();
     if (u64_on && u64_started_ok()) u64_hold = 1;       /* the engine waits for the C64 Ultimate (see u64.inc) */
     if (g_dev) SDL_LockAudioDevice(g_dev);
     tune_t *old = g_tune;
@@ -3451,6 +3512,13 @@ static void iter(void) {
 #endif
                 case SDLK_SPACE: g_paused = !g_paused; break;
                 case SDLK_u: u64_toggle(); break;
+                case SDLK_COMMA: case SDLK_PERIOD:
+                    if (u64_on && !e.key.repeat) {             /* one step per key press (no auto-repeat). display against the real machine: "," = runs further ahead, "." = less; applies from the next tune */
+                        int v = u64_lead_ms + (e.key.keysym.sym == SDLK_COMMA ? 50 : -50);
+                        u64_lead_ms = v < -3000 ? -3000 : v > 2000 ? 2000 : v; u64_save_host();
+                        snprintf(toast_txt, sizeof toast_txt, "Display lead: %d ms (next tune)", u64_lead_ms); toast_t = 2.5f;
+                    }
+                    break;
                 case SDLK_o: opt_show(0); break;
                 case SDLK_PAUSE:
 #if defined(__APPLE__) && TARGET_OS_TV
@@ -3672,7 +3740,23 @@ static void iter(void) {
         draw_ctx_menu(dt);
         draw_options();
         set_additive(0);
+        { static int tf = -1; if (tf < 0) tf = getenv("NGSID_TEST_FLASH") != NULL || getenv("NGSID_TEST_MIC") != NULL;
+          if (tf) tm_flash_edge(snap.reg[4] & 1);          /* sync measurement: the whole picture flashes white while voice 1 of the test tune has its gate on */
+          if (tf && (snap.reg[4] & 1)) rect(0, 0, (float)view_w, (float)view_h, (col){ 1, 1, 1, 1 }); }
         flush();
+        {   /* test tool: NGSID_TEST_AUTOU64=<seconds>: after 2 s the output goes to the C64 Ultimate by itself, and ngSid quits (cleanly, the machine is restored) after that many seconds */
+            static double tq = -1; static int tq_u;
+            if (tq < -0.5) { const char *e = getenv("NGSID_TEST_AUTOU64"); tq = e ? atof(e) : 0; }
+            if (tq > 0) {
+                double el = (double)(now - t0) / freq;
+                if (!tq_u && el > 2.0) { tq_u = 1; if (!u64_on) u64_toggle(); }
+                const char *pe = getenv("NGSID_TEST_PAUSE");                 /* "start,length" in seconds of the run: pause and resume in the middle of the measurement */
+                if (pe) { double ps = 0, pl = 0; sscanf(pe, "%lf,%lf", &ps, &pl);
+                    if (ps > 0 && el > ps && !tm_pause_at) { tm_pause_at = tm_now(); g_paused = 1; }
+                    if (tm_pause_at && !tm_resume_at && el > ps + pl) { tm_resume_at = tm_now(); g_paused = 0; } }
+                if (el > tq) { tm_report(); running = 0; }
+            }
+        }
         {   /* test tool: the pictures of the turning C64 for the CarPlay cover, one per frame after the first 8 (see c64_frame_dump) */
             static int cfm = -2, cfn, cfr; static char cfd[400];
             if (cfm == -2) { const char *e = getenv("NGSID_TEST_C64FRAMES"); cfm = (e && sscanf(e, "%d,%d,%399s", &cfm, &cfn, cfd) == 3 && cfn > 0) ? cfm : -1; }
@@ -3823,6 +3907,7 @@ int main(int argc, char **argv) {
     if (getenv("NGSID_TEST_NOTES")) g_orb = 2;                      /* test hook: start with the notes */
     if (getenv("NGSID_TEST_INFO")) g_orb = 3;                       /* test hook: start with the info view */
     if (getenv("NGSID_TEST_OPTIONS")) opt_show(0);                  /* test hook: the options menu open */
+    tm_start();
     if (getenv("NGSID_TEST_U64BADGE")) u64_on = 1;                  /* test hook: the C64 Ultimate badge without a machine (no worker: nothing is sent) */
     if (getenv("NGSID_TEST_TOGGLE")) fav_toggle(getenv("NGSID_TEST_TOGGLE"));   /* test hook: favorite on / off for this HVSC path at the start */
     if (getenv("NGSID_TEST_CTX") && nfav) { snprintf(ctx_rel, sizeof ctx_rel, "%s", fav[atoi(getenv("NGSID_TEST_CTX")) % nfav].rel); ctx_on = 1; ctx_x = 60; ctx_y = 60; }   /* test hook: the open context menu */

@@ -13,3 +13,4 @@ third_party/
 *.raw
 *.bmp
 build-web/
+render_wav

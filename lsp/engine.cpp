@@ -169,3 +169,10 @@ ngsid *engine_synth_at(engine *e, unsigned n)
 const char *engine_error(const engine *e) { return e->failed ? e->error.c_str() : nullptr; }
 
 const char *engine_version(void) { return "libsidplayfp"; }
+
+void engine_set_filter6581(int resid_default) { libsidplayfp::NgSid::setResidDefaultFilter(resid_default != 0); }
+void engine_apply_filter(engine *e)
+{
+    if (!e) return;
+    for (unsigned i = 0; i < e->builder->count(); i++) e->builder->chipAt(i)->applyFilter();
+}

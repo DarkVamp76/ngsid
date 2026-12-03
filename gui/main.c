@@ -330,6 +330,7 @@ static unsigned g_mute;
 static float g_vol = 0.8f;
 static int g_xfade = 1;                    /* SETUP: at the end of a tune the next one fades in over the last seconds of the old one (local sound only) */
 #define XFADE_MS 3000
+static int g_resid_filter;                 /* SETUP: the 6581 filter of the reSIDfp default instead of ngSid's (measured on a real chip) */
 #include "u64.inc"                                    /* the C64 Ultimate as the sound output (desktop) */
 static int g_paused;
 static tune_t *g_tune;      /* swapped under SDL_LockAudioDevice */
@@ -2019,7 +2020,7 @@ static void draw_options(void) {
         u64_find = 0; snprintf(u64_host, sizeof u64_host, "%s", u64_found); snprintf(opt_buf, sizeof opt_buf, "%s", u64_host);
         opt_edit = 0; u64_save(); u64_stat_start();
     }
-    const float W = 560, H = 410, px = (view_w - W) / 2, py = (view_h - H) / 2;
+    const float W = 560, H = 460, px = (view_w - W) / 2, py = (view_h - H) / 2;
     if (opt_click && !(opt_cx >= px && opt_cx < px + W && opt_cy >= py && opt_cy < py + H)) { opt_open = 0; opt_edit = 0; SDL_StopTextInput(); opt_click = 0; return; }       /* a click outside closes */
     rect(0, 0, view_w, view_h, alpha(BG0, 0.62f));
     rrect(px - 1, py - 1, W + 2, H + 2, 15, alpha(EDGE, 0.9f)); rrect(px, py, W, H, 14, CARDHI);
@@ -2073,6 +2074,19 @@ static void draw_options(void) {
         text(px + 26, ry + 2, 14, DIM, "Crossfade");
         text(fx + sw + 14, ry + 2, 14, g_xfade ? OKC : DIM, g_xfade ? "3 s into the next tune (this computer's sound)" : "off: tunes follow each other");
         if (opt_clicked(fx, ry - 3, sw + 300, sh)) { g_xfade = !g_xfade; u64_save(); }
+    }
+    ry += 44;
+    {   int xh = hit(fx, ry - 3, sw + 300, sh);
+        rrect(fx, ry - 3, sw, sh, 14, g_resid_filter ? alpha(OKC, 0.55f) : alpha(xh ? VC[0] : FAINT, 0.30f));
+        rrect(fx + (g_resid_filter ? sw - sh + 3 : 3), ry, sh - 6, sh - 6, (sh - 6) / 2, TXT);
+        text(px + 26, ry + 2, 14, DIM, "6581 filter");
+        text(fx + sw + 14, ry + 2, 14, g_resid_filter ? OKC : DIM, g_resid_filter ? "reSIDfp default filter" : "ngSid filter (measured on a real 6581)");
+        if (opt_clicked(fx, ry - 3, sw + 300, sh)) {
+            g_resid_filter = !g_resid_filter; engine_set_filter6581(g_resid_filter); u64_save();
+            if (g_dev) SDL_LockAudioDevice(g_dev);
+            if (g_tune) engine_apply_filter(g_tune->e);
+            if (g_dev) SDL_UnlockAudioDevice(g_dev);
+        }
     }
     text(px + 26, py + H - 38, 12, FAINT, "Click the field to type the address, Enter keeps it, Esc closes");
     opt_click = 0;
@@ -3864,7 +3878,7 @@ int main(int argc, char **argv) {
 #endif
     ngsid_config_default(&g_cfg);
 #if U64_OK
-    { char fp[1000]; if (!fav_file(fp, sizeof fp, 0)) { char *sl = strrchr(fp, '/'); if (sl) *sl = 0; u64_configure(fp); } else u64_configure(NULL); }
+    { char fp[1000]; if (!fav_file(fp, sizeof fp, 0)) { char *sl = strrchr(fp, '/'); if (sl) *sl = 0; u64_configure(fp); } else u64_configure(NULL); engine_set_filter6581(g_resid_filter); }
 #endif
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--pal")) g_pal_override = 1;

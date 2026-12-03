@@ -133,6 +133,10 @@ engine_test: tests/test_engine.c psid.h $(PSIDINFO) $(SYNTH) $(LSPOBJ) $(LSP_LIB
 	$(CC) $(CFLAGS) -I. -Ilsp -c -o $(OBJ_DIR)/test_engine.o tests/test_engine.c
 	$(CXX) $(LDFLAGS) -o $@ $(OBJ_DIR)/test_engine.o $(PSIDINFO) $(SYNTH) $(LSPOBJ) $(LSP_LIB) $(RFP_LIB) $(LDLIBS)
 
+render_wav: tools/render_wav.c psid.h $(PSIDINFO) $(SYNTH) $(LSPOBJ) $(LSP_LIB)
+	$(CC) $(CFLAGS) -I. -Ilsp -c -o $(OBJ_DIR)/render_wav.o tools/render_wav.c
+	$(CXX) $(LDFLAGS) -o $@ $(OBJ_DIR)/render_wav.o $(PSIDINFO) $(SYNTH) $(LSPOBJ) $(LSP_LIB) $(RFP_LIB) $(LDLIBS)
+
 check: ngsid_test hvsc_test engine_test
 	./ngsid_test
 	./hvsc_test
@@ -177,7 +181,7 @@ web: $(WEB_RFP_LIB) $(WEB_LSP_LIB) $(OBJ_DIR)/version.h
 	cp web/hvsc.php build/web/hvsc.php
 
 clean:
-	rm -rf $(OBJ_DIR) ngSid ngsid_test hvsc_test engine_test build-web
+	rm -rf $(OBJ_DIR) ngSid ngsid_test hvsc_test engine_test render_wav build-web
 
 distclean: clean
 	rm -rf third_party

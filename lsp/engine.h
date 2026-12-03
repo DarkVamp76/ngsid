@@ -42,6 +42,10 @@ ngsid *engine_synth_at(engine *e, unsigned n);          /* synth of SID n+1, nul
 /* 0 while playback is healthy, otherwise a message. */
 const char *engine_error(const engine *e);
 
+/* The 6581 filter: 0 = ngSid's curve (measured on a real chip), 1 = the reSIDfp default. Takes effect for the next engine; engine_apply_filter() puts it on a running one. */
+void engine_set_filter6581(int resid_default);
+void engine_apply_filter(engine *e);
+
 /* Library version string. */
 const char *engine_version(void);
 

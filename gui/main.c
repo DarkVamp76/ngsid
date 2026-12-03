@@ -351,7 +351,7 @@ static void audio_cb(void *ud, Uint8 *stream, int len) {
     while (frames > 0) {
         tune_t *t = g_tune;
         if (u64_hold) was_hold = 1;
-        else if (was_hold) { was_hold = 0; lead_left = u64_on ? (int)((int64_t)u64_lead_ms * g_rate / 1000) : 0; }     /* the machine already plays: the display catches up */
+        else if (was_hold) { was_hold = 0; lead_left = u64_on ? (int)((int64_t)(u64_lead_ms + (t && t->info.rsid ? u64_lead_rsid : 0)) * g_rate / 1000) : 0; }     /* the machine already plays: the display catches up */
         if (lead_left < 0 && u64_on && !g_paused) {           /* negative lead: the display starts later than the answer */
             int w = -lead_left < frames ? -lead_left : frames;
             memset(out, 0, (size_t)w * 4); out += w * 2; frames -= w; lead_left += w;
@@ -420,20 +420,24 @@ static void audio_cb(void *ud, Uint8 *stream, int len) {
 static int tm_on;
 static double tm_flash[TM_MAX], tm_mic[TM_MAX]; static volatile int tm_nf, tm_nm; static double tm_t0;
 static double tm_now(void) { return (double)SDL_GetPerformanceCounter() / (double)SDL_GetPerformanceFrequency(); }
-static void tm_report(void) {
-    /* every flash is paired with the sound nearest to it (the beats are 2 s apart, so up to +-1 s are unambiguous); the first 4 s are skipped (the machine is still starting) */
+static double tm_pause_at, tm_resume_at;                                     /* test: the pause window (tm_now clock), 0 = none */
+static void tm_seg(const char *name, double lo, double hi) {
     double d[TM_MAX]; int n = 0;
     for (int i = 0; i < tm_nf; i++) {
-        if (tm_flash[i] - tm_t0 < 4.0) continue;
+        if (tm_flash[i] < lo || tm_flash[i] >= hi) continue;
         int bj = -1; double bd = 9;
-        for (int j = 0; j < tm_nm; j++) { double x = tm_flash[i] - tm_mic[j]; if (fabs(x) < fabs(bd)) { bd = x; bj = j; } }
+        for (int j = 0; j < tm_nm; j++) { double x = tm_flash[i] - tm_mic[j]; if (fabs(x) < fabs(bd)) { bd = x; bj = j; } }   /* the beats are 2 s apart: +-1 s is unambiguous */
         if (bj >= 0 && fabs(bd) < 1.0) d[n++] = bd * 1000.0;
     }
-    fprintf(stderr, "SYNC: %d flashes, %d sound onsets, %d pairs\n", (int)tm_nf, (int)tm_nm, n);
-    if (n < 1) return;
+    if (n < 1) { fprintf(stderr, "SYNC %s: no pairs\n", name); return; }
     for (int i = 0; i < n; i++) for (int j = i + 1; j < n; j++) if (d[j] < d[i]) { double t = d[i]; d[i] = d[j]; d[j] = t; }
-    double med = d[n / 2];
-    fprintf(stderr, "SYNC: picture later than sound by %.0f ms (median of %d, spread %.0f..%.0f) -> with lead %d the right lead is %.0f ms\n", med, n, d[0], d[n - 1], u64_lead_ms, u64_lead_ms + med);
+    fprintf(stderr, "SYNC %s: picture later than sound by %.0f ms (median of %d, spread %.0f..%.0f)\n", name, d[n / 2], n, d[0], d[n - 1]);
+}
+static void tm_report(void) {
+    fprintf(stderr, "SYNC: %d flashes, %d sound onsets, lead %d ms\n", (int)tm_nf, (int)tm_nm, u64_lead_ms);
+    double end = tm_now() + 1;
+    if (tm_pause_at > 0) { tm_seg("before the pause", tm_t0 + 4.0, tm_pause_at); tm_seg("after resume", tm_resume_at + 4.0, end); }
+    else tm_seg("whole run", tm_t0 + 4.0, end);
     fflush(stderr);
 }
 static void tm_reset(void) { if (!tm_on) return; tm_nf = tm_nm = 0; tm_t0 = tm_now(); }
@@ -3746,6 +3750,10 @@ static void iter(void) {
             if (tq > 0) {
                 double el = (double)(now - t0) / freq;
                 if (!tq_u && el > 2.0) { tq_u = 1; if (!u64_on) u64_toggle(); }
+                const char *pe = getenv("NGSID_TEST_PAUSE");                 /* "start,length" in seconds of the run: pause and resume in the middle of the measurement */
+                if (pe) { double ps = 0, pl = 0; sscanf(pe, "%lf,%lf", &ps, &pl);
+                    if (ps > 0 && el > ps && !tm_pause_at) { tm_pause_at = tm_now(); g_paused = 1; }
+                    if (tm_pause_at && !tm_resume_at && el > ps + pl) { tm_resume_at = tm_now(); g_paused = 0; } }
                 if (el > tq) { tm_report(); running = 0; }
             }
         }

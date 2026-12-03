@@ -51,9 +51,12 @@ public:
     void setNoVolBurst(bool on) { m_noBurst = on; }
     ngsid *synth() const { return m_s; }
     double clockHz() const { return m_clk; }
-    int sidModel() const { return m_model; }     /* 6581 or 8580 once the player has set it, else 0 */
+    int sidModel() const { return m_model; }
+    static void setResidDefaultFilter(bool on) { s_residDefault = on; }      /* the 6581 filter: ngSid's measured curve (default) or the reSIDfp default */
+    void applyFilter();     /* 6581 or 8580 once the player has set it, else 0 */
 
 private:
+    static bool s_residDefault;
     struct Op { uint64_t sample; uint8_t kind; uint8_t reg; uint32_t val; };
     enum { OP_WRITE, OP_DIGI, OP_VMOD, OP_HOLD };
 

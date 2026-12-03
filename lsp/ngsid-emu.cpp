@@ -4,6 +4,7 @@
 
 #include <cmath>
 #include <cstring>
+#include <cstdlib>
 
 namespace libsidplayfp
 {
@@ -17,12 +18,25 @@ const char *NgSid::getCredits()
 
 NgSid::NgSid(sidbuilder *builder) : sidemu(builder), m_aud(new reSIDfpEmu(builder))
 {
-    m_aud->filter6581Range(0.5);       /* as sidplayfp sets it (the libresidfp default is about 0.487): the same sound as the official player */
+    applyFilter();
     ngsid_config_default(&m_cfg);
     m_cfg.stereo = 1;
     m_cfg.sample_rate = 44100;
     rebuild();
     reset(0);
+}
+
+bool NgSid::s_residDefault = false;
+
+/* The 6581 filter. Measured against the 6581 of a C64 Ultimate (tools/filter_lab: a recording of the real chip, the same sweep through reSIDfp): curve 0.24 / range 0.52
+ * follow it within 3 dB, the reSIDfp default (0.5 / 0.5, as sidplayfp) is 8 dB off, its cutoff is far too high. One chip, so the SETUP can switch to the default. */
+void NgSid::applyFilter()
+{
+    double curve = s_residDefault ? 0.5 : 0.24, range = s_residDefault ? 0.5 : 0.52;
+    if (const char *e = getenv("NGSID_F6581_RANGE")) range = atof(e);          /* test tool (tools/filter_lab) */
+    if (const char *e = getenv("NGSID_F6581_CURVE")) curve = atof(e);
+    m_aud->filter6581Range(range);
+    m_aud->filter6581Curve(curve);
 }
 
 NgSid::~NgSid()

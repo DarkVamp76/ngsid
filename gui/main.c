@@ -2600,12 +2600,14 @@ static void draw_ui(const vis_t *vs, double t, double dt) {
             float cap = (aw - 220) * 0.45f;
             if (tot > cap) { cwid = (cap - cgap * (float)(nch - 1)) / (float)nch; tot = cap; }
             chipL = chipR - tot;
+            if (u64_on) chipL = chipR - 262;                   /* the C64 Ultimate logo takes the place of the chip(s) */
         }
 
         float tmax = (nch ? chipL - 16 : ax + aw - 220 + 0) - (ax + 22);
         if (!nch) tmax = aw - 220;
-        const float u64w = u64_on ? fmaxf(text_width("C64 ULTIMATE", 15), text_width("REAL HARDWARE", 11)) + 46 : 0;      /* the badge next to the title: the sound comes from the real machine */
-        if (u64_on) tmax -= u64w + 18;
+        const int tbadge = u64_on && !nch;                      /* no room for the logo at the right (no chips shown): the small badge behind the title instead */
+        const float u64w = tbadge ? fmaxf(text_width("C64 ULTIMATE", 15), text_width("REAL HARDWARE", 11)) + 46 : 0;      /* the badge next to the title: the sound comes from the real machine */
+        if (tbadge) tmax -= u64w + 18;
         /* the C64 that goes with the chip model (6581: transparent purple, 8580: the one with the lit keys): turned 22.5 degrees,
            in the middle between the title and the SID chip(s); a click switches the sound to the C64 Ultimate (where that exists, else it opens commodore.net) */
         const float c64ang = 0.392699f;                    /* 22.5 degrees */
@@ -2620,7 +2622,7 @@ static void draw_ui(const vis_t *vs, double t, double dt) {
         float tsize = 32;
         while (tsize > 18 && text_width(title, tsize) > tmax) tsize -= 2;
         if (c64i >= 0) {          /* drawn first: the title, subtitle and tags stay readable on top of it */
-            float tw = text_width(title, tsize) + (u64_on ? u64w + 18 : 0), sw = text_width(sub, 16);      /* right behind the longer of title (with the badge) and subtitle line */
+            float tw = text_width(title, tsize) + (tbadge ? u64w + 18 : 0), sw = text_width(sub, 16);      /* right behind the longer of title (with the badge) and subtitle line */
             if (sw > tw) tw = sw;
             if (tw > tmax) tw = tmax;
             float lft = ax + 22 + tw + 12 + c64bb / 2;                          /* the leftmost place: right behind the text */
@@ -2634,7 +2636,7 @@ static void draw_ui(const vis_t *vs, double t, double dt) {
             if (click && c64_hit((float)clickx, (float)clicky, ccx, ccy, c64w, c64h, c64ang)) { c64_click(); click = 0; }
         }
         text(ax + 22, hy + 14, tsize, TXT, title);
-        if (u64_on) {                                         /* "we play on the real one": a green badge right behind the title, its dot breathes */
+        if (tbadge) {                                         /* "we play on the real one": a green badge right behind the title, its dot breathes */
             float bx = ax + 22 + text_width(title, tsize) + 18, bh = 38, by = hy + 14 + tsize * 0.58f - bh / 2;
             float pu = 0.5f + 0.5f * sinf((float)SDL_GetTicks() * 0.004f);
             set_additive(1); blob(bx + 19, by + bh / 2, 13, alpha(OKC, 0.30f + 0.30f * pu)); set_additive(0);
@@ -2684,6 +2686,20 @@ static void draw_ui(const vis_t *vs, double t, double dt) {
             }
             float ch = cwid * 0.40f, y0 = hy + (cwid > 150 ? 12 : 16);   /* small chips end above the tag row */
             if (cwid > 150 && ch > hh - 26) ch = hh - 26;
+            if (u64_on) {                                       /* "we play on the real one": the logo where the pulsing chip would be */
+                float lw = chipR - chipL, lh = hh - 26, lx = chipL, ly = hy + 13;
+                float pu = 0.5f + 0.5f * sinf((float)SDL_GetTicks() * 0.004f);
+                rrect(lx - 1, ly - 1, lw + 2, lh + 2, 13, alpha(OKC, 0.50f));
+                rrect(lx, ly, lw, lh, 12, CARD);
+                rrect(lx, ly, lw, lh, 12, alpha(OKC, 0.14f));
+                set_additive(1); blob(lx + 26, ly + lh / 2, 22, alpha(OKC, 0.28f + 0.30f * pu)); set_additive(0);
+                rrect(lx + 18, ly + lh / 2 - 7, 14, 14, 7, OKC);
+                text(lx + 46, ly + 9, 22, OKC, "C64 ULTIMATE");
+                text(lx + 46, ly + 37, 13, alpha(OKC, 0.90f), "REAL HARDWARE");
+                char rt[96]; u64_route_get(rt, sizeof rt);
+                if (rt[0]) { fit_text(rt, lw - 46 - 12, 12); text(lx + 46, ly + 56, 12, TXT, rt); }
+                if (clicked(lx, ly, lw, lh)) { u64_toggle(); click = 0; }              /* a click on it switches back to this computer */
+            } else
             for (int i = 0; i < nch; i++) {
                 float cxx = chipL + (cwid + cgap) * (float)i;
                 draw_sid(cxx, y0, cwid, tn->model[i], clvl[i < 3 ? i : 2], g_paused ? 0.0f : cbeat[i < 3 ? i : 2]);

@@ -14,3 +14,4 @@ third_party/
 *.bmp
 build-web/
 render_wav
+__pycache__/

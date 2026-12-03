@@ -726,16 +726,16 @@ static void add_path(const char *path, int depth) {
 #ifdef __EMSCRIPTEN__
 /* address bar = shareable link of the tune that plays (HVSC path), or no hash for local files.
  * replaceState does not fire hashchange, so this never reloads anything. */
-static void web_set_url(const char *rel) {
+static void web_set_url(const char *rel, int song) {
     EM_ASM({
         var r = '';
         var p = $0;
         var c;
         if (p) { while ((c = HEAPU8[p++])) r += String.fromCharCode(c); }
         try {
-            history.replaceState(null, '', r ? '#/' + encodeURI(decodeURIComponent(escape(r))) : location.pathname + location.search);
+            history.replaceState(null, '', r ? '#/' + encodeURI(decodeURIComponent(escape(r))) + ($1 > 0 ? '#' + $1 : '') : location.pathname + location.search);
         } catch (e) {}
-    }, rel);
+    }, rel, song);
 }
 #endif
 
@@ -752,7 +752,7 @@ static void play_index(int idx, int song) {
     tune_load(pl[idx].path, song, NULL);
     cur_song = g_tune ? g_tune->song : 1;
 #ifdef __EMSCRIPTEN__
-    web_set_url(pl[idx].rel);
+    web_set_url(pl[idx].rel, g_tune && g_tune->info.songs > 1 ? cur_song : 0);
 #endif
 }
 
@@ -880,6 +880,16 @@ static void job_start(int kind, const char *path) {
     else { SDL_AtomicSet(&job.state, 0); snprintf(br_msg, sizeof br_msg, "Thread error"); }
 }
 
+/* A link may end in "#N": the sub tune to play (".../Spherical.sid#2"). The suffix is cut off and kept until the tune that the job fetches starts. */
+static int g_link_song;
+__attribute__((unused)) static void link_split_song(char *path) {
+    char *h = strrchr(path, '#');
+    if (!h || !h[1]) return;
+    for (const char *q = h + 1; *q; q++) if (*q < '0' || *q > '9') return;
+    int n = atoi(h + 1);
+    if (h - path < 4 || strncasecmp(h - 4, ".sid", 4) || n < 1 || n > 256) return;
+    *h = 0; g_link_song = n;
+}
 static char cp_pending[768];                 /* a tune chosen on CarPlay: its folder is listed first (so that next / previous step through that folder), then the tune is fetched and played */
 static int browse_cur_row(void) {
     if (cur < 0 || cur >= npl || !pl[cur].rel) return -1;
@@ -919,7 +929,8 @@ static void job_poll(void) {
             for (int i = 0; i < npl; i++) if (!strcmp(pl[i].path, job.file)) { idx = i; break; }
             if (idx < 0) { add_file(job.file); idx = npl - 1; }
             if (!pl[idx].rel) pl[idx].rel = strdup(job.path);
-            play_index(idx, 0);
+            int want = g_link_song; g_link_song = 0;                  /* the sub tune of the link (play_index takes the start song when it does not exist) */
+            play_index(idx, want);
         }
     } else {
         free(job.res);
@@ -1889,6 +1900,9 @@ static void ctx_share(void) {
     char enc[1024], url[1100];
     url_enc_path(ctx_rel, enc, sizeof enc);
     snprintf(url, sizeof url, "https://ngsid.org/player/#/%s", enc);
+    if (g_tune && g_tune->info.songs > 1 && cur >= 0 && cur < npl && pl[cur].rel && !strcmp(pl[cur].rel, ctx_rel)) {      /* the tune that plays: its sub tune goes into the link */
+        size_t ul = strlen(url); snprintf(url + ul, sizeof url - ul, "#%d", cur_song);
+    }
 #ifdef __EMSCRIPTEN__
     /* SDL's clipboard does not reach the browser clipboard from the main loop: use the async API, with an execCommand fallback */
     EM_ASM({
@@ -3128,8 +3142,11 @@ static double freq;
 /* Called by the host page after a dropped/selected file was written to the virtual file system. */
 /* Play a tune of the HVSC: "97064" (database id of hvsc.c64.org) or "MUSICIANS/K/KB/Katakis_Remix.sid". */
 EMSCRIPTEN_KEEPALIVE int ng_web_hvsc(const char *what) {
-    char path[768];
-    const char *p = what;
+    char path[768], wb[768];
+    snprintf(wb, sizeof wb, "%s", what);
+    g_link_song = 0;
+    if (!isdigit((unsigned char)wb[0])) link_split_song(wb); else { char *h = strchr(wb, '#'); if (h) { g_link_song = atoi(h + 1); *h = 0; } }     /* ".../Spherical.sid#2" or "97064#2" */
+    const char *p = wb;
     while (*p == '/') p++;
     size_t pn = strlen(p);
     if (pn > 1 && p[pn - 1] == '/' && !isdigit((unsigned char)p[0])) {      /* "MUSICIANS/N/Nata/": the whole folder becomes the playlist */
@@ -3443,7 +3460,9 @@ static void ipc_poll(void) {
         if (win) { SDL_RestoreWindow(win); SDL_RaiseWindow(win); }
     }
 }
-static void link_play(const char *hp) {                              /* a tune plays, a folder opens in the browser */
+static void link_play(const char *hp0) {                             /* a tune plays, a folder opens in the browser */
+    char hp[768]; snprintf(hp, sizeof hp, "%s", hp0);
+    g_link_song = 0; link_split_song(hp);
     size_t hl = strlen(hp);
     if (hl && hp[hl - 1] == '/') { browse = 1; fav_mode = 0; g_plopen = 1; job_start(0, hp); }
     else job_start(1, hp);
@@ -3497,7 +3516,7 @@ static void iter(void) {
                         SDL_free(e.drop.file);
                         size_t hl = strlen(hp);
                         if (hl && hp[hl - 1] == '/') { browse = 1; fav_mode = 0; g_plopen = 1; job_start(0, hp); }       /* a folder */
-                        else job_start(1, hp);                                                                   /* a tune: fetched from the HVSC and played */
+                        else { g_link_song = 0; link_split_song(hp); job_start(1, hp); }                          /* a tune: fetched from the HVSC and played */
                         break;
                     }
                 }

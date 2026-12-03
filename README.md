@@ -60,6 +60,8 @@ Keys: `Space` pause, `Left/Right` song, `Up/Down` file, `1`-`3` mute voices, `4`
 click the playlist, drag the volume bar. Right click a tune of the online HVSC (Share, Info, Add Favorite):
 the FAV tab keeps your favorites in `~/.config/ngsid/favorites.txt` (in the browser: local storage); nothing is uploaded. Started without a file or folder, ngSid opens the FAV tab and plays the favorite you listened to last (`lastfav.txt` next to the favorites; in the browser the tab is selected, nothing starts by itself).
 
+A link may end in `#N` to pick the sub tune (`https://ngsid.org/player/#/MUSICIANS/H/Huelsbeck_Chris/Spherical.sid#2`, also `ngsid://MUSICIANS/.../Spherical.sid#2`). The web player puts the playing sub tune into the address bar, and Share on the tune that plays copies the link with its sub tune.
+
 When a tune reaches its end (HVSC song length, else 3 minutes), the next one fades in over the last 3 seconds of the old one (equal-power crossfade). It applies to the sound of this computer and is on by default; the SETUP menu (Linux, macOS, click the C64 in the header) has a Crossfade switch. Tunes shorter than 12 seconds and the C64 Ultimate output play without it.
 
 ### C64 Ultimate as the sound output (Linux, macOS)

@@ -382,10 +382,9 @@ static void u64_play(const uint8_t *buf, size_t len, int song, const psid_info *
     SDL_UnlockMutex(u64_mx);
     SDL_SemPost(u64_sem);
 }
-/* the slider (0..1) on the machine's master volume: 0 = OFF, 1 = 0 dB, in between in dB steps the machine offers (-42 .. 0). Only after the slider has been moved. */
+/* the slider (0..1) on the machine's master volume: 0 = OFF, 1 = 0 dB, in between in dB steps the machine offers (-42 .. 0). Sent when the output is switched on (u64_vol_seen = -1) and whenever the slider moves. */
 static void u64_volume_sync(float v) {
     if (!u64_on || !u64_started) return;
-    if (u64_vol_seen < 0) { u64_vol_seen = v; return; }
     if (fabsf(v - u64_vol_seen) < 0.004f) return;
     u64_vol_seen = v;
     char s[16];

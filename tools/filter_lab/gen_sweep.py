@@ -3,11 +3,12 @@
 
 1.5 s unfiltered noise (the level reference and the alignment mark), then 9 passes (LP, BP, HP x resonance 0, 8, 15)
 of 16 cutoff steps (hi byte 0, 17 ... 255) of 0.8 s each, then silence. Two files: the header asks for the 6581 or the 8580.
-Usage: gen_sweep.py <outdir> [sweep|res]"""
+Usage: gen_sweep.py <outdir> [sweep|res] [sustain 0..15 = input level]"""
 import struct, sys, os
 
 CODE_BASE = 0x1000
 KIND = sys.argv[2] if len(sys.argv) > 2 else 'sweep'
+SUSTAIN = int(sys.argv[3]) if len(sys.argv) > 3 else 15        # the level of the noise going into the filter (15 = full): a quieter input shows whether the real chip saturates
 # sweep: 9 passes (LP, BP, HP x resonance 0, 8, 15) x 16 cutoffs. res: every resonance 0..15 (LP, BP, HP) and the mode mixes, 5 cutoffs each.
 if KIND == 'sweep':
     PLAN = [(m, r) for m in (0x10, 0x20, 0x40) for r in (0, 8, 15)]; CUTS = [i * 17 for i in range(16)]; STEP_FRAMES = 40
@@ -35,7 +36,7 @@ L('clr'); abs_(0x9D, 'sid0'); b(0xCA); rel(0x10, 'clr')        # STA $D400,X ; D
 sid = lambda r: 0xD400 + r
 def sta(reg): code.extend((0x8D, sid(reg) & 255, sid(reg) >> 8))
 b(0xA9, 0x80); sta(1)                                          # frequency hi $80: the noise shifts fast, flat to the top
-b(0xA9, 0x00); sta(5); b(0xA9, 0xF0); sta(6)                   # attack/decay 0, sustain 15
+b(0xA9, 0x00); sta(5); b(0xA9, SUSTAIN << 4); sta(6)                   # attack/decay 0, sustain 15
 b(0xA9, 0x0F); sta(0x18)                                       # volume 15, no filter mode
 b(0xA9, 0x81); sta(4)                                          # noise + gate
 b(0xA9, INTRO); sta_ram(VINTRO); b(0xA9, 0x00); sta_ram(VCNT); sta_ram(VSTEP); sta_ram(VPASS); b(0x60)
@@ -75,6 +76,6 @@ def sid_file(model, name):
 out = sys.argv[1] if len(sys.argv) > 1 else '.'
 os.makedirs(out, exist_ok=True)
 for m in (6581, 8580):
-    nm = 'Filter_Sweep' if KIND == 'sweep' else 'Filter_Res'
+    nm = ('Filter_Sweep' if KIND == 'sweep' else 'Filter_Res') + ('' if SUSTAIN == 15 else '_s%d' % SUSTAIN)
     open(os.path.join(out, '%s_%d.sid' % (nm, m)), 'wb').write(sid_file(m, '%s %d' % (nm.replace('_', ' '), m)))
 print('written to', out, '- length %.1f s' % (INTRO / 50.125 + PASSES * STEPS * STEP_FRAMES / 50.125))

@@ -1035,9 +1035,10 @@ static int ctx_on; static float ctx_x, ctx_y; static char ctx_rel[800];   /* con
 static float toast_t; static char toast_txt[48];
 static void c64_click(void);
 static void open_url(const char *url);
+static void opt_show(int search);
 static void u64_toggle(void) {                         /* key U: the sound comes from the C64 Ultimate / from here */
 #if U64_OK
-    if (!u64_host[0]) { snprintf(toast_txt, sizeof toast_txt, "C64 Ultimate: set NGSID_C64U or c64u.txt"); toast_t = 3.0f; return; }
+    if (!u64_host[0]) { opt_show(1); return; }                 /* no address yet: the options open and look for the machine */
     u64_on = !u64_on;
     if (u64_on) {
         u64_start_worker();
@@ -1862,6 +1863,108 @@ static void draw_ctx_menu(double dt) {
         text(x + 16, y + 8, 14, OKC, toast_txt);
     }
 }
+/* ---- the options menu (desktop): for now the C64 Ultimate: its address (typed or found by a search), whether it answers, and the output switch */
+#if U64_OK
+static int opt_open, opt_edit;
+static char opt_buf[64];
+static int opt_click, opt_cx, opt_cy;                       /* a click while the menu is open: only the menu sees it */
+static int opt_clicked(float x, float y, float w, float h) { return opt_click && opt_cx >= x && opt_cx < x + w && opt_cy >= y && opt_cy < y + h; }
+static void u64_save(void) {                                /* c64u.txt next to favorites.txt */
+    char fp[1000];
+    if (fav_file(fp, sizeof fp, 1)) return;
+    char *sl = strrchr(fp, '/'); if (sl) *sl = 0;
+    snprintf(u64_cfgdir, sizeof u64_cfgdir, "%s", fp);
+    u64_save_host();
+}
+static void opt_show(int search) {
+    opt_open = 1; opt_edit = 0; opt_click = 0;
+    snprintf(opt_buf, sizeof opt_buf, "%s", u64_host);
+    u64_stat_start();
+    if (search || !u64_host[0]) u64_find_start();
+}
+static void opt_commit(void) {                              /* Enter in the field: the address is taken, kept and asked */
+    size_t n = strlen(opt_buf); while (n && (opt_buf[n - 1] == ' ' || opt_buf[n - 1] == '.')) opt_buf[--n] = 0;
+    snprintf(u64_host, sizeof u64_host, "%s", opt_buf);
+    opt_edit = 0; SDL_StopTextInput();
+    u64_save(); u64_stat_start();
+}
+static void opt_text(const char *t) {                       /* typed characters: what an address can hold */
+    size_t n = strlen(opt_buf);
+    for (; *t && n + 1 < sizeof opt_buf; t++)
+        if ((*t >= '0' && *t <= '9') || (*t >= 'a' && *t <= 'z') || (*t >= 'A' && *t <= 'Z') || *t == '.' || *t == '-' || *t == ':') opt_buf[n++] = *t;
+    opt_buf[n] = 0;
+}
+static void opt_key(const SDL_Event *e) {
+    SDL_Keycode k = e->key.keysym.sym;
+    if (k == SDLK_ESCAPE) { if (opt_edit) { opt_edit = 0; SDL_StopTextInput(); snprintf(opt_buf, sizeof opt_buf, "%s", u64_host); } else opt_open = 0; return; }
+    if (opt_edit) {
+        if (k == SDLK_RETURN || k == SDLK_KP_ENTER) opt_commit();
+        else if (k == SDLK_BACKSPACE) { size_t n = strlen(opt_buf); if (n) opt_buf[n - 1] = 0; }
+        else if (k == SDLK_v && (e->key.keysym.mod & (KMOD_CTRL | KMOD_GUI))) { char *c = SDL_GetClipboardText(); if (c) { opt_text(c); SDL_free(c); } }
+        return;
+    }
+    if (k == SDLK_o || k == SDLK_RETURN) opt_open = 0;
+}
+static void draw_options(void) {
+    if (!opt_open) { opt_click = 0; return; }
+    if (u64_find == 2) {                                     /* the search found it: take it */
+        u64_find = 0; snprintf(u64_host, sizeof u64_host, "%s", u64_found); snprintf(opt_buf, sizeof opt_buf, "%s", u64_host);
+        opt_edit = 0; u64_save(); u64_stat_start();
+    }
+    const float W = 560, H = 320, px = (view_w - W) / 2, py = (view_h - H) / 2;
+    if (opt_click && !(opt_cx >= px && opt_cx < px + W && opt_cy >= py && opt_cy < py + H)) { opt_open = 0; opt_edit = 0; SDL_StopTextInput(); opt_click = 0; return; }       /* a click outside closes */
+    rect(0, 0, view_w, view_h, alpha(BG0, 0.62f));
+    rrect(px - 1, py - 1, W + 2, H + 2, 15, alpha(EDGE, 0.9f)); rrect(px, py, W, H, 14, CARDHI);
+    text(px + 26, py + 22, 22, TXT, "OPTIONS");
+    float xx = px + W - 52, xy = py + 16; int xh = hit(xx, xy, 32, 32);
+    rrect(xx, xy, 32, 32, 9, alpha(xh ? VC[0] : EDGE, xh ? 0.30f : 0.35f));
+    text(xx + 11, xy + 6, 18, xh ? TXT : DIM, "x");
+    if (opt_clicked(xx, xy, 32, 32)) { opt_open = 0; opt_edit = 0; SDL_StopTextInput(); opt_click = 0; return; }
+    text(px + 26, py + 74, 12, DIM, "C64 ULTIMATE");
+    rect(px + 26, py + 92, W - 52, 1, alpha(EDGE, 0.5f));
+    float ry = py + 110, fx = px + 130, fw = 236, fh = 34;
+    text(px + 26, ry + 9, 14, DIM, "Address");
+    rrect(fx - 1, ry - 1, fw + 2, fh + 2, 9, opt_edit ? alpha(VC[0], 0.9f) : alpha(EDGE, 0.8f)); rrect(fx, ry, fw, fh, 8, BG1);
+    if (!opt_edit && !u64_host[0]) text(fx + 12, ry + 9, 15, FAINT, "e.g. 192.168.1.20");
+    else text(fx + 12, ry + 9, 15, TXT, opt_edit ? opt_buf : u64_host);
+    if (opt_edit && ((SDL_GetTicks() / 500) & 1)) rect(fx + 13 + text_width(opt_buf, 15), ry + 7, 2, 20, VC[0]);
+    if (opt_clicked(fx, ry, fw, fh)) { opt_edit = 1; snprintf(opt_buf, sizeof opt_buf, "%s", u64_host); SDL_StartTextInput(); }
+    else if (opt_click && opt_edit) opt_commit();                   /* a click elsewhere keeps what was typed */
+    float bx = fx + fw + 12, bw = px + W - 26 - bx;
+    const char *bl = u64_find == 1 ? "Searching ..." : "Search";
+    int bh = hit(bx, ry, bw, fh);
+    rrect(bx, ry, bw, fh, 8, alpha(u64_find == 1 ? FAINT : VC[0], bh ? 0.42f : 0.26f));
+    text(bx + (bw - text_width(bl, 14)) / 2, ry + 9, 14, TXT, bl);
+    if (opt_clicked(bx, ry, bw, fh) && u64_find != 1) u64_find_start();
+    ry += 56;
+    text(px + 26, ry, 14, DIM, "Status");
+    {   char st[140]; col sc = DIM;
+        if (u64_find == 1) { snprintf(st, sizeof st, "searching the network ..."); sc = VC[2]; }
+        else if (!u64_host[0]) { snprintf(st, sizeof st, u64_find == 3 ? "no C64 Ultimate found here: type its address" : "no address yet"); sc = u64_find == 3 ? WARN : DIM; }
+        else if (u64_stat == 1) snprintf(st, sizeof st, "asking %s ...", u64_host);
+        else if (u64_stat == 2) { snprintf(st, sizeof st, "connected: %s", u64_stat_txt); sc = OKC; }
+        else if (u64_stat == 3) { snprintf(st, sizeof st, "not reachable"); sc = WARN; }
+        else snprintf(st, sizeof st, " ");
+        fit_text(st, W - 130 - 26, 14); text(fx, ry, 14, sc, st);
+    }
+    ry += 50;
+    text(px + 26, ry + 3, 14, DIM, "Output");
+    float sw = 52, sh = 28, sy = ry - 3;
+    int on = u64_on, sd = u64_host[0] != 0, sho = hit(fx, sy, sw + 220, sh);
+    rrect(fx, sy, sw, sh, 14, on ? alpha(OKC, 0.55f) : alpha(sho && sd ? VC[0] : FAINT, 0.30f));
+    rrect(fx + (on ? sw - sh + 3 : 3), sy + 3, sh - 6, sh - 6, (sh - 6) / 2, sd ? TXT : FAINT);
+    text(fx + sw + 14, ry + 2, 14, on ? OKC : DIM, on ? "Sound from the C64 Ultimate" : "Sound from this computer");
+    if (opt_clicked(fx, sy, sw + 220, sh) && sd) u64_toggle();
+    text(px + 26, py + H - 38, 12, FAINT, "Click the field to type the address, Enter keeps it, Esc closes");
+    opt_click = 0;
+}
+#else
+static int opt_open, opt_edit, opt_click, opt_cx, opt_cy;
+static void opt_show(int search) { (void)search; }
+static void opt_key(const SDL_Event *e) { (void)e; }
+static void opt_text(const char *t) { (void)t; }
+static void draw_options(void) {}
+#endif
 static void draw_sidebar(float x, float y, float w, float h) {
     sb_tap = 0; sb_pressed = 0;
     const int touch = g_portrait || g_mobile;        /* touch: drag scrolls, a tap (no drag) selects */
@@ -2832,6 +2935,14 @@ static void draw_ui(const vis_t *vs, double t, double dt) {
                 click = 0;
             }
         }
+#if U64_OK
+        {   float gx = bx + bw - 22 - 170 - 44 - 50, gs = 34; int gh = hit(gx, cy - gs / 2, gs, gs);       /* the options: three sliders */
+            rrect(gx, cy - gs / 2, gs, gs, 10, alpha(gh ? VC[0] : EDGE, gh ? 0.30f : 0.35f));
+            col gc = gh ? TXT : DIM;
+            for (int k = 0; k < 3; k++) { float yy = cy - 8 + (float)k * 8; rect(gx + 8, yy, gs - 16, 2, gc); rrect(gx + 10 + (float)((k * 7 + 3) % 12), yy - 3, 6, 8, 3, gc); }
+            if (clicked(gx, cy - gs / 2, gs, gs)) { opt_show(0); click = 0; }
+        }
+#endif
         text(bx + 190, cy - 16, 11, FAINT, "Space pause  \xb7  Left/Right song  \xb7  Up/Down file");
         text(bx + 190, cy + 2, 11, FAINT, "1-4 mute voice/digi  \xb7  +/- volume  \xb7  F fullscreen  \xb7  Esc quit");
         float vx = bx + bw - 22 - 170, vyb = cy - 3;
@@ -3250,6 +3361,7 @@ static void iter(void) {
             switch (e.type) {
             case SDL_QUIT: running = 0; break;
             case SDL_MOUSEBUTTONDOWN:
+                if (opt_open) { if (e.button.button == SDL_BUTTON_LEFT) { opt_click = 1; opt_cx = (int)e.button.x; opt_cy = (int)e.button.y; } break; }      /* the options menu takes every click */
                 if (e.button.button == SDL_BUTTON_RIGHT) { rclick = 1; rclickx = (int)e.button.x; rclicky = (int)e.button.y; }
                 if (e.button.button == SDL_BUTTON_LEFT) {
                     click = 1; clickx = (int)e.button.x; clicky = (int)e.button.y; mouse_down = 1;
@@ -3261,6 +3373,7 @@ static void iter(void) {
                 break;
             case SDL_MOUSEBUTTONUP: if (e.button.button == SDL_BUTTON_LEFT) { mouse_down = 0; lp_on = 0; } break;
             case SDL_MOUSEWHEEL:
+                if (opt_open) break;
                 if (mx < 16 + 288 + 16) { if (browse) br_scroll -= e.wheel.y * 3; else list_scroll -= e.wheel.y * 3; }
                 break;
             case SDL_DROPFILE: {
@@ -3292,7 +3405,11 @@ static void iter(void) {
                 }
                 break;
 #endif
+            case SDL_TEXTINPUT:
+                if (opt_open && opt_edit) opt_text(e.text.text);
+                break;
             case SDL_KEYDOWN:
+                if (opt_open) { opt_key(&e); break; }
 #if defined(__APPLE__) && TARGET_OS_TV
                 if (tv_ctx_open) {                                                  /* the menu is open: Up / Down choose, Select acts, Menu closes */
                     switch (e.key.keysym.sym) {
@@ -3326,6 +3443,7 @@ static void iter(void) {
 #endif
                 case SDLK_SPACE: g_paused = !g_paused; break;
                 case SDLK_u: u64_toggle(); break;
+                case SDLK_o: opt_show(0); break;
                 case SDLK_PAUSE:
 #if defined(__APPLE__) && TARGET_OS_TV
                     tv_press_toggle();
@@ -3458,6 +3576,7 @@ static void iter(void) {
 #else
         if (click) { clickx = (int)(clickx * k); clicky = (int)(clicky * k); }
         if (rclick) { rclickx = (int)(rclickx * k); rclicky = (int)(rclicky * k); }
+        if (opt_click) { opt_cx = (int)(opt_cx * k); opt_cy = (int)(opt_cy * k); }      /* the options menu: the same view units as the other clicks */
 #endif
         if (ctx_on && click) {                               /* click on the open menu: Share / Info; any click closes it */
             if (clickx >= ctx_x && clickx < ctx_x + CTX_W && clicky >= ctx_y && clicky < ctx_y + ctx_h()) {
@@ -3543,6 +3662,7 @@ static void iter(void) {
         tv_ctx_draw(view_w, view_h);
 #endif
         draw_ctx_menu(dt);
+        draw_options();
         set_additive(0);
         flush();
         {   /* test tool: the pictures of the turning C64 for the CarPlay cover, one per frame after the first 8 (see c64_frame_dump) */
@@ -3694,6 +3814,7 @@ int main(int argc, char **argv) {
     if (getenv("NGSID_TEST_ORB")) g_orb = 1;                        /* test hook: start with the orb instead of the voices */
     if (getenv("NGSID_TEST_NOTES")) g_orb = 2;                      /* test hook: start with the notes */
     if (getenv("NGSID_TEST_INFO")) g_orb = 3;                       /* test hook: start with the info view */
+    if (getenv("NGSID_TEST_OPTIONS")) opt_show(0);                  /* test hook: the options menu open */
     if (getenv("NGSID_TEST_U64BADGE")) u64_on = 1;                  /* test hook: the C64 Ultimate badge without a machine (no worker: nothing is sent) */
     if (getenv("NGSID_TEST_TOGGLE")) fav_toggle(getenv("NGSID_TEST_TOGGLE"));   /* test hook: favorite on / off for this HVSC path at the start */
     if (getenv("NGSID_TEST_CTX") && nfav) { snprintf(ctx_rel, sizeof ctx_rel, "%s", fav[atoi(getenv("NGSID_TEST_CTX")) % nfav].rel); ctx_on = 1; ctx_x = 60; ctx_y = 60; }   /* test hook: the open context menu */

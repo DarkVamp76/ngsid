@@ -22,7 +22,10 @@ static void u64_net_init(void) { static int done; if (!done) { WSADATA w; WSASta
 #include <sys/socket.h>
 #include <netdb.h>
 #include <sys/time.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
 #include <unistd.h>
+#include <fcntl.h>
 #ifndef MSG_NOSIGNAL
 #define MSG_NOSIGNAL 0
 #endif
@@ -40,6 +43,11 @@ static char u64_host[128];                 /* empty: not configured */
 static int u64_on;                         /* 1: the tune is sent to the C64 Ultimate and the local sound is muted */
 static volatile int u64_err;               /* a request failed: the UI shows it once */
 static volatile int u64_hold;              /* 1 from handing a tune over until the machine has answered: the local engine waits, so the display starts with the hardware */
+static volatile int u64_stat;              /* the options menu: 0 unknown, 1 asking, 2 answered, 3 not reachable */
+static char u64_stat_txt[96];              /* "C64 Ultimate, firmware 1.2.1" */
+static volatile int u64_find;              /* the search of the network: 0 idle, 1 searching, 2 found (u64_found), 3 nothing found */
+static char u64_found[64];
+static char u64_cfgdir[900];               /* where c64u.txt lives ("" = not known) */
 static char u64_route[96];                 /* where the tune plays, for the info page ("" = not known yet); guarded by u64_mx */
 
 #if U64_OK
@@ -53,27 +61,51 @@ static int u64_stop, u64_want_pause, u64_sent_pause;
 static char u64_vol_pend[16];                      /* the master volume to send ("" = nothing); the slider of ngSid works on 'Vol Master' of the machine */
 static char u64_master_saved[16]; static int u64_master_touched; static float u64_vol_seen = -1;
 
-/* one request; with file the body is a multipart upload; body (if given) receives the text of the answer. 0 = answered 200 */
-static int u64_http(const char *method, const char *path, const uint8_t *file, size_t flen, const char *json, char *body, size_t bcap) {
+/* a connection to host:80, with a time limit for the connect (a search has to give up on dead addresses quickly) */
+#ifdef _WIN32
+typedef int u64_slen;
+#else
+typedef socklen_t u64_slen;
+#endif
+static u64_fd u64_connect(const char *host, int ms) {
     u64_net_init();
     struct addrinfo hints, *ai = NULL;
-    memset(&hints, 0, sizeof hints); hints.ai_family = AF_UNSPEC; hints.ai_socktype = SOCK_STREAM;
-    if (getaddrinfo(u64_host, "80", &hints, &ai) || !ai) return -1;
+    memset(&hints, 0, sizeof hints); hints.ai_family = AF_INET; hints.ai_socktype = SOCK_STREAM;
+    if (getaddrinfo(host, "80", &hints, &ai) || !ai) return U64_BADFD;
     u64_fd fd = socket(ai->ai_family, ai->ai_socktype, 0);
-    if (fd == U64_BADFD) { freeaddrinfo(ai); return -1; }
+    if (fd == U64_BADFD) { freeaddrinfo(ai); return U64_BADFD; }
 #ifdef _WIN32
-    DWORD tv = 6000;                                                                  /* milliseconds on Windows */
-    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, (const char *)&tv, sizeof tv); setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, (const char *)&tv, sizeof tv);
+    u_long nb = 1; ioctlsocket(fd, FIONBIO, &nb);
 #else
-    struct timeval tv = { 6, 0 };
-    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv); setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
+    fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
+#endif
+    int ok = connect(fd, ai->ai_addr, (int)ai->ai_addrlen) == 0;
+    if (!ok) {                                                                        /* in progress: wait for it, up to ms */
+        fd_set w; FD_ZERO(&w); FD_SET(fd, &w);
+        struct timeval tv; tv.tv_sec = ms / 1000; tv.tv_usec = (ms % 1000) * 1000;
+        if (select((int)fd + 1, NULL, &w, NULL, &tv) > 0) { int err = 0; u64_slen l = sizeof err; getsockopt(fd, SOL_SOCKET, SO_ERROR, (char *)&err, &l); ok = err == 0; }
+    }
+    freeaddrinfo(ai);
+    if (!ok) { u64_closesock(fd); return U64_BADFD; }
+#ifdef _WIN32
+    nb = 0; ioctlsocket(fd, FIONBIO, &nb);
+    DWORD tv2 = 6000;                                                                 /* milliseconds on Windows */
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, (const char *)&tv2, sizeof tv2); setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, (const char *)&tv2, sizeof tv2);
+#else
+    fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) & ~O_NONBLOCK);
+    struct timeval tv2 = { 6, 0 };
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv2, sizeof tv2); setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv2, sizeof tv2);
 #endif
 #ifdef SO_NOSIGPIPE
     { int one = 1; setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one); }
 #endif
-    int rc = connect(fd, ai->ai_addr, (int)ai->ai_addrlen);
-    freeaddrinfo(ai);
-    if (rc) { u64_closesock(fd); return -1; }
+    return fd;
+}
+
+/* one request to host; with file the body is a multipart upload; json is sent as it is; body (if given) receives the text of the answer. 0 = answered 200 */
+static int u64_http_h(const char *host, int conn_ms, const char *method, const char *path, const uint8_t *file, size_t flen, const char *json, char *body, size_t bcap) {
+    u64_fd fd = u64_connect(host, conn_ms);
+    if (fd == U64_BADFD) return -1;
     static const char bnd[] = "----ngsid-c64u";
     char pre[256] = "", post[64] = "", hd[512];
     size_t plen = 0, qlen = 0, jlen = json ? strlen(json) : 0;
@@ -81,7 +113,7 @@ static int u64_http(const char *method, const char *path, const uint8_t *file, s
         plen = (size_t)snprintf(pre, sizeof pre, "--%s\r\nContent-Disposition: form-data; name=\"file\"; filename=\"tune.sid\"\r\nContent-Type: application/octet-stream\r\n\r\n", bnd);
         qlen = (size_t)snprintf(post, sizeof post, "\r\n--%s--\r\n", bnd);
     }
-    int hl = snprintf(hd, sizeof hd, "%s %s HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n", method, path, u64_host);
+    int hl = snprintf(hd, sizeof hd, "%s %s HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n", method, path, host);
     if (file) hl += snprintf(hd + hl, sizeof hd - (size_t)hl, "Content-Type: multipart/form-data; boundary=%s\r\nContent-Length: %zu\r\n", bnd, plen + flen + qlen);
     else if (json) hl += snprintf(hd + hl, sizeof hd - (size_t)hl, "Content-Type: application/json\r\nContent-Length: %zu\r\n", jlen);
     else hl += snprintf(hd + hl, sizeof hd - (size_t)hl, "Content-Length: 0\r\n");
@@ -104,6 +136,7 @@ static int u64_http(const char *method, const char *path, const uint8_t *file, s
     u64_closesock(fd);
     return status_ok ? 0 : -1;
 }
+#define u64_http(m, p, f, fl, j, b, bc) u64_http_h(u64_host, 6000, (m), (p), (f), (fl), (j), (b), (bc))
 
 /* ---- the four SID devices */
 enum { UD_U1, UD_U2, UD_S1, UD_S2, UD_N };
@@ -253,6 +286,77 @@ static int u64_worker(void *arg) {
     }
     return 0;
 }
+
+/* ---- the options menu: is the machine there, and where is it? */
+static int u64_info(const char *host, int conn_ms, char *txt, size_t cap) {          /* 0 = a C64 Ultimate answered */
+    char body[1100], prod[48] = "", fw[32] = "";
+    if (u64_http_h(host, conn_ms, "GET", "/v1/info", NULL, 0, NULL, body, sizeof body)) return -1;
+    if (u64_json(body, "product", prod, sizeof prod) || !strstr(prod, "Ultimate")) return -1;
+    if (u64_json(body, "firmware_version", fw, sizeof fw)) fw[0] = 0;
+    snprintf(txt, cap, "%s, firmware %s", prod, fw[0] ? fw : "?");
+    return 0;
+}
+static int u64_stat_thread(void *arg) {
+    char *host = (char *)arg, txt[96] = "";
+    int rc = u64_info(host, 2500, txt, sizeof txt);
+    if (!strcmp(host, u64_host)) { snprintf(u64_stat_txt, sizeof u64_stat_txt, "%s", rc ? "" : txt); u64_stat = rc ? 3 : 2; }     /* only if the address is still the one asked */
+    free(host);
+    return 0;
+}
+static void u64_stat_start(void) {                                                    /* asks the machine at u64_host who it is */
+    if (!u64_host[0]) { u64_stat = 0; return; }
+    char *h = strdup(u64_host); if (!h) return;
+    u64_stat = 1;
+    SDL_Thread *t = SDL_CreateThread(u64_stat_thread, "c64u-stat", h);
+    if (t) SDL_DetachThread(t); else { free(h); u64_stat = 3; }
+}
+static SDL_atomic_t u64_scan_next, u64_scan_alive, u64_scan_hit;
+static char u64_scan_base[48];
+static int u64_scan_worker(void *arg) {
+    (void)arg;
+    for (;;) {
+        if (SDL_AtomicGet(&u64_scan_hit)) break;
+        int i = SDL_AtomicAdd(&u64_scan_next, 1);
+        if (i > 254) break;
+        char ip[64], txt[96]; snprintf(ip, sizeof ip, "%s%d", u64_scan_base, i);
+        if (!u64_info(ip, 350, txt, sizeof txt) && SDL_AtomicCAS(&u64_scan_hit, 0, 1)) snprintf(u64_found, sizeof u64_found, "%s", ip);
+    }
+    if (SDL_AtomicAdd(&u64_scan_alive, -1) == 1) u64_find = SDL_AtomicGet(&u64_scan_hit) ? 2 : 3;     /* the last one to finish says how it went */
+    return 0;
+}
+/* the first three numbers of this computer's address (a UDP "connect" sends nothing, it only asks the system which way a packet would go) */
+static int u64_local_base(char *base, size_t cap) {
+    u64_net_init();
+    u64_fd fd = socket(AF_INET, SOCK_DGRAM, 0);
+    if (fd == U64_BADFD) return -1;
+    struct sockaddr_in a, me; memset(&a, 0, sizeof a); a.sin_family = AF_INET; a.sin_port = htons(9); a.sin_addr.s_addr = inet_addr("192.0.2.1");
+    u64_slen l = sizeof me;
+    int bad = connect(fd, (struct sockaddr *)&a, sizeof a) || getsockname(fd, (struct sockaddr *)&me, &l);
+    u64_closesock(fd);
+    if (bad) return -1;
+    const unsigned char *b = (const unsigned char *)&me.sin_addr;
+    snprintf(base, cap, "%d.%d.%d.", b[0], b[1], b[2]);
+    return 0;
+}
+static void u64_find_start(void) {                                                    /* looks for a C64 Ultimate in the network of this computer (the /24 around its address) */
+    if (u64_find == 1) return;
+    if (u64_local_base(u64_scan_base, sizeof u64_scan_base)) { u64_find = 3; return; }
+    SDL_AtomicSet(&u64_scan_next, 1); SDL_AtomicSet(&u64_scan_hit, 0); u64_found[0] = 0;
+    enum { N = 24 };
+    SDL_AtomicSet(&u64_scan_alive, N + 1);                                           /* +1: this function itself, so that a quick finish cannot report before the last thread started */
+    u64_find = 1;
+    for (int i = 0; i < N; i++) {
+        SDL_Thread *t = SDL_CreateThread(u64_scan_worker, "c64u-scan", NULL);
+        if (t) SDL_DetachThread(t); else SDL_AtomicAdd(&u64_scan_alive, -1);
+    }
+    if (SDL_AtomicAdd(&u64_scan_alive, -1) == 1) u64_find = SDL_AtomicGet(&u64_scan_hit) ? 2 : 3;
+}
+static void u64_save_host(void) {                                                    /* c64u.txt next to favorites.txt (the folder has to exist) */
+    if (!u64_cfgdir[0]) return;
+    char p[1000]; snprintf(p, sizeof p, "%s/c64u.txt", u64_cfgdir);
+    FILE *f = fopen(p, "w"); if (!f) return;
+    fprintf(f, "%s\n", u64_host); fclose(f);
+}
 static void u64_start_worker(void) {
     if (u64_started) return;
     u64_mx = SDL_CreateMutex(); u64_io = SDL_CreateMutex(); u64_sem = SDL_CreateSemaphore(0);
@@ -317,6 +421,9 @@ static void u64_pause_sync(int paused) { (void)paused; }
 static void u64_volume_sync(float v) { (void)v; }
 static void u64_stop_now(void) {}
 static void u64_finish(void) {}
+static void u64_stat_start(void) {}
+static void u64_find_start(void) {}
+static void u64_save_host(void) {}
 #endif
 static int u64_started_ok(void) {
 #if U64_OK
@@ -335,6 +442,7 @@ static void u64_route_get(char *out, size_t cap) {                          /* t
 
 /* the address: NGSID_C64U, else the first line of c64u.txt next to favorites.txt */
 static void u64_configure(const char *cfgdir) {
+    if (cfgdir) snprintf(u64_cfgdir, sizeof u64_cfgdir, "%s", cfgdir);
     const char *e = getenv("NGSID_C64U");
     if (e && *e) { snprintf(u64_host, sizeof u64_host, "%s", e); return; }
     if (!cfgdir) return;

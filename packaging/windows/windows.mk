@@ -49,7 +49,7 @@ $(WIN_OBJ)/ngSid.exe: gui/main.c gui/hvsc.c gui/gfx_gl.c gui/win.c psid.c ngsid.
 	for f in $(WIN_XOBJ); do \
 		$(WIN_CXX) -std=c++11 -O2 $(WIN_LSP_INC) -I. -Ilsp -c -o $(WIN_OBJ)/$$f.o lsp/$$f.cpp || exit 1; done
 	$(WIN_CXX) -s -static-libstdc++ -static-libgcc -o $@ $(addprefix $(WIN_OBJ)/,$(addsuffix .o,$(WIN_COBJ) $(WIN_XOBJ)) ngsid-res.o) \
-		$(WIN_LSP_LIB) $(WIN_RFP_LIB) -L$(WIN_SDL)/lib -lmingw32 -lSDL2main -lSDL2 -lwininet -lm -mwindows \
+		$(WIN_LSP_LIB) $(WIN_RFP_LIB) -L$(WIN_SDL)/lib -lmingw32 -lSDL2main -lSDL2 -lwininet -lws2_32 -lm -mwindows \
 		-Wl,-Bstatic -lstdc++ -lwinpthread -Wl,-Bdynamic
 	cp $(WIN_SDL)/bin/SDL2.dll $(WIN_OBJ)/
 

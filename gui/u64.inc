@@ -1,20 +1,37 @@
 /* C64 Ultimate: plays the tune on the real machine through its REST API (http://<host>/v1/runners:sidplay, machine:pause / resume / reset).
  * ngSid keeps running its own engine, muted, so the notes, effects, spectrum and the 3D C64 stay in step with what the hardware plays.
  * The host comes from NGSID_C64U or the first line of c64u.txt in the config folder (next to favorites.txt). No password: the device
- * has none unless one is set (then it would be the X-Password header, not supported yet). Desktop (Linux, macOS) only for now.
+ * has none unless one is set (then it would be the X-Password header, not supported yet). Desktop only (Linux, macOS, Windows).
  *
  * Which chip plays: the machine has four SID devices (UltiSID 1 and 2, SID socket 1 and 2). Per SID of the tune: a socket whose chip
  * is the model the tune asks for, else an UltiSID (also for "any model"). A third SID takes the socket that fits best. The others are
  * unmapped and muted in the mixer. All of that is changed through /v1/configs (the running configuration only: it is never written
  * to the flash), and the values found before are written back when the output is switched off or ngSid quits. */
-#if !defined(__EMSCRIPTEN__) && !defined(_WIN32) && !(defined(__APPLE__) && (TARGET_OS_IPHONE || TARGET_OS_TV))
+#if defined(_WIN32)
+#define U64_OK 1
+#include <winsock2.h>
+#include <ws2tcpip.h>
+typedef SOCKET u64_fd;
+#define U64_BADFD INVALID_SOCKET
+#define u64_closesock closesocket
+#define U64_SEND(fd, p, n) send((fd), (p), (int)(n), 0)
+#define U64_RECV(fd, p, n) recv((fd), (p), (int)(n), 0)
+static void u64_net_init(void) { static int done; if (!done) { WSADATA w; WSAStartup(MAKEWORD(2, 2), &w); done = 1; } }
+#elif !defined(__EMSCRIPTEN__) && !(defined(__APPLE__) && (TARGET_OS_IPHONE || TARGET_OS_TV))
 #define U64_OK 1
 #include <sys/socket.h>
 #include <netdb.h>
 #include <sys/time.h>
+#include <unistd.h>
 #ifndef MSG_NOSIGNAL
 #define MSG_NOSIGNAL 0
 #endif
+typedef int u64_fd;
+#define U64_BADFD (-1)
+#define u64_closesock close
+#define U64_SEND(fd, p, n) send((fd), (p), (n), MSG_NOSIGNAL)
+#define U64_RECV(fd, p, n) recv((fd), (p), (n), 0)
+static void u64_net_init(void) {}
 #else
 #define U64_OK 0
 #endif
@@ -38,19 +55,25 @@ static char u64_master_saved[16]; static int u64_master_touched; static float u6
 
 /* one request; with file the body is a multipart upload; body (if given) receives the text of the answer. 0 = answered 200 */
 static int u64_http(const char *method, const char *path, const uint8_t *file, size_t flen, const char *json, char *body, size_t bcap) {
+    u64_net_init();
     struct addrinfo hints, *ai = NULL;
     memset(&hints, 0, sizeof hints); hints.ai_family = AF_UNSPEC; hints.ai_socktype = SOCK_STREAM;
     if (getaddrinfo(u64_host, "80", &hints, &ai) || !ai) return -1;
-    int fd = socket(ai->ai_family, ai->ai_socktype, 0);
-    if (fd < 0) { freeaddrinfo(ai); return -1; }
+    u64_fd fd = socket(ai->ai_family, ai->ai_socktype, 0);
+    if (fd == U64_BADFD) { freeaddrinfo(ai); return -1; }
+#ifdef _WIN32
+    DWORD tv = 6000;                                                                  /* milliseconds on Windows */
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, (const char *)&tv, sizeof tv); setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, (const char *)&tv, sizeof tv);
+#else
     struct timeval tv = { 6, 0 };
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv); setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
+#endif
 #ifdef SO_NOSIGPIPE
     { int one = 1; setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one); }
 #endif
-    int rc = connect(fd, ai->ai_addr, ai->ai_addrlen);
+    int rc = connect(fd, ai->ai_addr, (int)ai->ai_addrlen);
     freeaddrinfo(ai);
-    if (rc) { close(fd); return -1; }
+    if (rc) { u64_closesock(fd); return -1; }
     static const char bnd[] = "----ngsid-c64u";
     char pre[256] = "", post[64] = "", hd[512];
     size_t plen = 0, qlen = 0, jlen = json ? strlen(json) : 0;
@@ -64,7 +87,7 @@ static int u64_http(const char *method, const char *path, const uint8_t *file, s
     else hl += snprintf(hd + hl, sizeof hd - (size_t)hl, "Content-Length: 0\r\n");
     hl += snprintf(hd + hl, sizeof hd - (size_t)hl, "\r\n");
     int ok = 1;
-    #define SENDALL(p, n) do { const char *q_ = (const char *)(p); size_t r_ = (n); while (ok && r_) { ssize_t s_ = send(fd, q_, r_, MSG_NOSIGNAL); if (s_ <= 0) ok = 0; else { q_ += s_; r_ -= (size_t)s_; } } } while (0)
+    #define SENDALL(p, n) do { const char *q_ = (const char *)(p); size_t r_ = (n); while (ok && r_) { long s_ = (long)U64_SEND(fd, q_, r_); if (s_ <= 0) ok = 0; else { q_ += s_; r_ -= (size_t)s_; } } } while (0)
     SENDALL(hd, (size_t)hl);
     if (file) { SENDALL(pre, plen); SENDALL(file, flen); SENDALL(post, qlen); }
     if (json) SENDALL(json, jlen);
@@ -72,13 +95,13 @@ static int u64_http(const char *method, const char *path, const uint8_t *file, s
     char first[256]; size_t got = 0; int status_ok = 0;
     if (ok) {
         char *dst = body ? body : first; size_t cap = body ? bcap - 1 : sizeof first - 1;
-        ssize_t n;
-        while (got < cap && (n = recv(fd, dst + got, cap - got, 0)) > 0) { got += (size_t)n; if (!body) break; }
+        long n;
+        while (got < cap && (n = (long)U64_RECV(fd, dst + got, cap - got)) > 0) { got += (size_t)n; if (!body) break; }
         dst[got] = 0;
         status_ok = got > 0 && strstr(dst, " 200") && strstr(dst, " 200") < dst + 16;
         if (body && got) { char *b = strstr(dst, "\r\n\r\n"); if (b) memmove(dst, b + 4, strlen(b + 4) + 1); }      /* the text after the headers */
     }
-    close(fd);
+    u64_closesock(fd);
     return status_ok ? 0 : -1;
 }
 

@@ -328,6 +328,7 @@ static int g_pal_override = -1;
 static int g_sid_model = -1;      /* -1 = from the tune */
 static unsigned g_mute;
 static float g_vol = 0.8f;
+#include "u64.inc"                                    /* the C64 Ultimate as the sound output (desktop) */
 static int g_paused;
 static tune_t *g_tune;      /* swapped under SDL_LockAudioDevice */
 static vis_t g_vis;
@@ -348,7 +349,7 @@ static void audio_cb(void *ud, Uint8 *stream, int len) {
     int frames = len / 4;
     while (frames > 0) {
         tune_t *t = g_tune;
-        if (!t || !t->e || g_paused || engine_error(t->e)) {
+        if (!t || !t->e || g_paused || u64_hold || engine_error(t->e)) {
             memset(out, 0, (size_t)frames * 4);
             g_vis.running = 0;
             return;
@@ -398,7 +399,7 @@ static void audio_cb(void *ud, Uint8 *stream, int len) {
             if (!have) { memset(out, 0, (size_t)frames * 4); return; }
         }
         int n = have - pos < frames ? have - pos : frames;
-        memcpy(out, stage + pos * 2, (size_t)n * 4);
+        if (u64_on) memset(out, 0, (size_t)n * 4); else memcpy(out, stage + pos * 2, (size_t)n * 4);      /* the C64 Ultimate makes the sound; the engine runs on for the display */
         out += n * 2; pos += n; frames -= n;
     }
 }
@@ -519,6 +520,7 @@ static int tune_load(const char *path, int song, tune_t **out_info) {
         else snprintf(g_error, sizeof g_error, "init: %s", emsg);
         /* keep the header data for display, but nothing to play */
     }
+    if (u64_on && u64_started_ok()) u64_hold = 1;       /* the engine waits for the C64 Ultimate (see u64.inc) */
     if (g_dev) SDL_LockAudioDevice(g_dev);
     tune_t *old = g_tune;
     g_tune = t;
@@ -526,6 +528,7 @@ static int tune_load(const char *path, int song, tune_t **out_info) {
     g_hist_n = 0;
     if (g_dev) SDL_UnlockAudioDevice(g_dev);
     tune_free(old);
+    u64_play(t->buf, t->len, song, &t->info);                    /* the real machine plays it too, if it is the output */
     (void)out_info;
     return t->e ? 0 : -1;
 }
@@ -1030,6 +1033,31 @@ static int click, clickx, clicky, mouse_down, vol_drag;
 static int rclick, rclickx, rclicky;                       /* right mouse button */
 static int ctx_on; static float ctx_x, ctx_y; static char ctx_rel[800];   /* context menu (Share / Info) of an HVSC tune */
 static float toast_t; static char toast_txt[48];
+static void c64_click(void);
+static void open_url(const char *url);
+static void opt_show(int search);
+static void u64_toggle(void) {                         /* key U: the sound comes from the C64 Ultimate / from here */
+#if U64_OK
+    if (!u64_host[0]) { opt_show(1); return; }                 /* no address yet: the options open and look for the machine */
+    u64_on = !u64_on;
+    if (u64_on) {
+        u64_start_worker();
+        u64_want_pause = 0; u64_sent_pause = 0;
+        if (g_tune) u64_play(g_tune->buf, g_tune->len, g_tune->song, &g_tune->info);
+        snprintf(toast_txt, sizeof toast_txt, "Sound from the C64 Ultimate");
+    } else { u64_stop_now(); u64_vol_seen = -1; snprintf(toast_txt, sizeof toast_txt, "Sound from this computer"); }
+    toast_t = 2.5f;
+#else
+    snprintf(toast_txt, sizeof toast_txt, "C64 Ultimate: not in this version"); toast_t = 2.5f;
+#endif
+}
+static void c64_click(void) {                          /* the turning C64 in the header */
+#if U64_OK
+    u64_toggle();
+#else
+    open_url("https://commodore.net/computer/");
+#endif
+}
 #define CTX_W 150.0f
 #define CTX_ROW 30.0f
 static int ctx_n(void) { size_t l = strlen(ctx_rel); return l && ctx_rel[l - 1] == '/' ? 2 : 3; }   /* a folder has no Favorite item */
@@ -1835,6 +1863,108 @@ static void draw_ctx_menu(double dt) {
         text(x + 16, y + 8, 14, OKC, toast_txt);
     }
 }
+/* ---- the options menu (desktop): for now the C64 Ultimate: its address (typed or found by a search), whether it answers, and the output switch */
+#if U64_OK
+static int opt_open, opt_edit;
+static char opt_buf[64];
+static int opt_click, opt_cx, opt_cy;                       /* a click while the menu is open: only the menu sees it */
+static int opt_clicked(float x, float y, float w, float h) { return opt_click && opt_cx >= x && opt_cx < x + w && opt_cy >= y && opt_cy < y + h; }
+static void u64_save(void) {                                /* c64u.txt next to favorites.txt */
+    char fp[1000];
+    if (fav_file(fp, sizeof fp, 1)) return;
+    char *sl = strrchr(fp, '/'); if (sl) *sl = 0;
+    snprintf(u64_cfgdir, sizeof u64_cfgdir, "%s", fp);
+    u64_save_host();
+}
+static void opt_show(int search) {
+    opt_open = 1; opt_edit = 0; opt_click = 0;
+    snprintf(opt_buf, sizeof opt_buf, "%s", u64_host);
+    u64_stat_start();
+    if (search || !u64_host[0]) u64_find_start();
+}
+static void opt_commit(void) {                              /* Enter in the field: the address is taken, kept and asked */
+    size_t n = strlen(opt_buf); while (n && (opt_buf[n - 1] == ' ' || opt_buf[n - 1] == '.')) opt_buf[--n] = 0;
+    snprintf(u64_host, sizeof u64_host, "%s", opt_buf);
+    opt_edit = 0; SDL_StopTextInput();
+    u64_save(); u64_stat_start();
+}
+static void opt_text(const char *t) {                       /* typed characters: what an address can hold */
+    size_t n = strlen(opt_buf);
+    for (; *t && n + 1 < sizeof opt_buf; t++)
+        if ((*t >= '0' && *t <= '9') || (*t >= 'a' && *t <= 'z') || (*t >= 'A' && *t <= 'Z') || *t == '.' || *t == '-' || *t == ':') opt_buf[n++] = *t;
+    opt_buf[n] = 0;
+}
+static void opt_key(const SDL_Event *e) {
+    SDL_Keycode k = e->key.keysym.sym;
+    if (k == SDLK_ESCAPE) { if (opt_edit) { opt_edit = 0; SDL_StopTextInput(); snprintf(opt_buf, sizeof opt_buf, "%s", u64_host); } else opt_open = 0; return; }
+    if (opt_edit) {
+        if (k == SDLK_RETURN || k == SDLK_KP_ENTER) opt_commit();
+        else if (k == SDLK_BACKSPACE) { size_t n = strlen(opt_buf); if (n) opt_buf[n - 1] = 0; }
+        else if (k == SDLK_v && (e->key.keysym.mod & (KMOD_CTRL | KMOD_GUI))) { char *c = SDL_GetClipboardText(); if (c) { opt_text(c); SDL_free(c); } }
+        return;
+    }
+    if (k == SDLK_o || k == SDLK_RETURN) opt_open = 0;
+}
+static void draw_options(void) {
+    if (!opt_open) { opt_click = 0; return; }
+    if (u64_find == 2) {                                     /* the search found it: take it */
+        u64_find = 0; snprintf(u64_host, sizeof u64_host, "%s", u64_found); snprintf(opt_buf, sizeof opt_buf, "%s", u64_host);
+        opt_edit = 0; u64_save(); u64_stat_start();
+    }
+    const float W = 560, H = 320, px = (view_w - W) / 2, py = (view_h - H) / 2;
+    if (opt_click && !(opt_cx >= px && opt_cx < px + W && opt_cy >= py && opt_cy < py + H)) { opt_open = 0; opt_edit = 0; SDL_StopTextInput(); opt_click = 0; return; }       /* a click outside closes */
+    rect(0, 0, view_w, view_h, alpha(BG0, 0.62f));
+    rrect(px - 1, py - 1, W + 2, H + 2, 15, alpha(EDGE, 0.9f)); rrect(px, py, W, H, 14, CARDHI);
+    text(px + 26, py + 22, 22, TXT, "OPTIONS");
+    float xx = px + W - 52, xy = py + 16; int xh = hit(xx, xy, 32, 32);
+    rrect(xx, xy, 32, 32, 9, alpha(xh ? VC[0] : EDGE, xh ? 0.30f : 0.35f));
+    text(xx + 11, xy + 6, 18, xh ? TXT : DIM, "x");
+    if (opt_clicked(xx, xy, 32, 32)) { opt_open = 0; opt_edit = 0; SDL_StopTextInput(); opt_click = 0; return; }
+    text(px + 26, py + 74, 12, DIM, "C64 ULTIMATE");
+    rect(px + 26, py + 92, W - 52, 1, alpha(EDGE, 0.5f));
+    float ry = py + 110, fx = px + 130, fw = 236, fh = 34;
+    text(px + 26, ry + 9, 14, DIM, "Address");
+    rrect(fx - 1, ry - 1, fw + 2, fh + 2, 9, opt_edit ? alpha(VC[0], 0.9f) : alpha(EDGE, 0.8f)); rrect(fx, ry, fw, fh, 8, BG1);
+    if (!opt_edit && !u64_host[0]) text(fx + 12, ry + 9, 15, FAINT, "e.g. 192.168.1.20");
+    else text(fx + 12, ry + 9, 15, TXT, opt_edit ? opt_buf : u64_host);
+    if (opt_edit && ((SDL_GetTicks() / 500) & 1)) rect(fx + 13 + text_width(opt_buf, 15), ry + 7, 2, 20, VC[0]);
+    if (opt_clicked(fx, ry, fw, fh)) { opt_edit = 1; snprintf(opt_buf, sizeof opt_buf, "%s", u64_host); SDL_StartTextInput(); }
+    else if (opt_click && opt_edit) opt_commit();                   /* a click elsewhere keeps what was typed */
+    float bx = fx + fw + 12, bw = px + W - 26 - bx;
+    const char *bl = u64_find == 1 ? "Searching ..." : "Search";
+    int bh = hit(bx, ry, bw, fh);
+    rrect(bx, ry, bw, fh, 8, alpha(u64_find == 1 ? FAINT : VC[0], bh ? 0.42f : 0.26f));
+    text(bx + (bw - text_width(bl, 14)) / 2, ry + 9, 14, TXT, bl);
+    if (opt_clicked(bx, ry, bw, fh) && u64_find != 1) u64_find_start();
+    ry += 56;
+    text(px + 26, ry, 14, DIM, "Status");
+    {   char st[140]; col sc = DIM;
+        if (u64_find == 1) { snprintf(st, sizeof st, "searching the network ..."); sc = VC[2]; }
+        else if (!u64_host[0]) { snprintf(st, sizeof st, u64_find == 3 ? "no C64 Ultimate found here: type its address" : "no address yet"); sc = u64_find == 3 ? WARN : DIM; }
+        else if (u64_stat == 1) snprintf(st, sizeof st, "asking %s ...", u64_host);
+        else if (u64_stat == 2) { snprintf(st, sizeof st, "connected: %s", u64_stat_txt); sc = OKC; }
+        else if (u64_stat == 3) { snprintf(st, sizeof st, "not reachable"); sc = WARN; }
+        else snprintf(st, sizeof st, " ");
+        fit_text(st, W - 130 - 26, 14); text(fx, ry, 14, sc, st);
+    }
+    ry += 50;
+    text(px + 26, ry + 3, 14, DIM, "Output");
+    float sw = 52, sh = 28, sy = ry - 3;
+    int on = u64_on, sd = u64_host[0] != 0, sho = hit(fx, sy, sw + 220, sh);
+    rrect(fx, sy, sw, sh, 14, on ? alpha(OKC, 0.55f) : alpha(sho && sd ? VC[0] : FAINT, 0.30f));
+    rrect(fx + (on ? sw - sh + 3 : 3), sy + 3, sh - 6, sh - 6, (sh - 6) / 2, sd ? TXT : FAINT);
+    text(fx + sw + 14, ry + 2, 14, on ? OKC : DIM, on ? "Sound from the C64 Ultimate" : "Sound from this computer");
+    if (opt_clicked(fx, sy, sw + 220, sh) && sd) u64_toggle();
+    text(px + 26, py + H - 38, 12, FAINT, "Click the field to type the address, Enter keeps it, Esc closes");
+    opt_click = 0;
+}
+#else
+static int opt_open, opt_edit, opt_click, opt_cx, opt_cy;
+static void opt_show(int search) { (void)search; }
+static void opt_key(const SDL_Event *e) { (void)e; }
+static void opt_text(const char *t) { (void)t; }
+static void draw_options(void) {}
+#endif
 static void draw_sidebar(float x, float y, float w, float h) {
     sb_tap = 0; sb_pressed = 0;
     const int touch = g_portrait || g_mobile;        /* touch: drag scrolls, a tap (no drag) selects */
@@ -2197,7 +2327,7 @@ static void draw_ui_portrait(const vis_t *vs, double t, double dt) {
                 int hv = c64_hit(mx, my, ccx, ccy, cw, ch, ang);
                 float grow = hv ? 1.08f : 1.0f;
                 if (!c64d_header(ci, ccx, ccy, cw * grow * 1.5f, ch * grow * 1.5f, (float)dt)) draw_c64(ci, ccx, ccy, cw * grow, ch * grow, ang, 1.0f);
-                if (click && c64_hit((float)clickx, (float)clicky, ccx, ccy, cw, ch, ang)) { open_url("https://commodore.net/computer/"); click = 0; }
+                if (click && c64_hit((float)clickx, (float)clicky, ccx, ccy, cw, ch, ang)) { c64_click(); click = 0; }
             }
         }
         text(M + 16, hy + 10, tsize, TXT, title);
@@ -2573,12 +2703,16 @@ static void draw_ui(const vis_t *vs, double t, double dt) {
             float cap = (aw - 220) * 0.45f;
             if (tot > cap) { cwid = (cap - cgap * (float)(nch - 1)) / (float)nch; tot = cap; }
             chipL = chipR - tot;
+            if (u64_on) chipL = chipR - 262;                   /* the C64 Ultimate logo takes the place of the chip(s) */
         }
 
         float tmax = (nch ? chipL - 16 : ax + aw - 220 + 0) - (ax + 22);
         if (!nch) tmax = aw - 220;
+        const int tbadge = u64_on && !nch;                      /* no room for the logo at the right (no chips shown): the small badge behind the title instead */
+        const float u64w = tbadge ? fmaxf(text_width("C64 ULTIMATE", 15), text_width("REAL HARDWARE", 11)) + 46 : 0;      /* the badge next to the title: the sound comes from the real machine */
+        if (tbadge) tmax -= u64w + 18;
         /* the C64 that goes with the chip model (6581: transparent purple, 8580: the one with the lit keys): turned 22.5 degrees,
-           in the middle between the title and the SID chip(s); a click opens commodore.net */
+           in the middle between the title and the SID chip(s); a click switches the sound to the C64 Ultimate (where that exists, else it opens commodore.net) */
         const float c64ang = 0.392699f;                    /* 22.5 degrees */
         int c64i = tn && tn->model[0] ? (tn->model[0] == 8580 ? 1 : 0) : -1;
         float c64h = 48, c64w = 0, c64bb = 0;
@@ -2591,7 +2725,7 @@ static void draw_ui(const vis_t *vs, double t, double dt) {
         float tsize = 32;
         while (tsize > 18 && text_width(title, tsize) > tmax) tsize -= 2;
         if (c64i >= 0) {          /* drawn first: the title, subtitle and tags stay readable on top of it */
-            float tw = text_width(title, tsize), sw = text_width(sub, 16);      /* right behind the longer of title and subtitle line */
+            float tw = text_width(title, tsize) + (tbadge ? u64w + 18 : 0), sw = text_width(sub, 16);      /* right behind the longer of title (with the badge) and subtitle line */
             if (sw > tw) tw = sw;
             if (tw > tmax) tw = tmax;
             float lft = ax + 22 + tw + 12 + c64bb / 2;                          /* the leftmost place: right behind the text */
@@ -2602,9 +2736,19 @@ static void draw_ui(const vis_t *vs, double t, double dt) {
             int hv = c64_hit(mx, my, ccx, ccy, c64w, c64h, c64ang);
             float grow = hv ? 1.08f : 1.0f;
             if (!c64d_header(c64i, ccx, ccy, c64w * grow * 1.5f, c64h * grow * 1.5f, (float)dt)) draw_c64(c64i, ccx, ccy, c64w * grow, c64h * grow, c64ang, 1.0f);      /* the 3D one turns all the way round */
-            if (click && c64_hit((float)clickx, (float)clicky, ccx, ccy, c64w, c64h, c64ang)) { open_url("https://commodore.net/computer/"); click = 0; }
+            if (click && c64_hit((float)clickx, (float)clicky, ccx, ccy, c64w, c64h, c64ang)) { c64_click(); click = 0; }
         }
         text(ax + 22, hy + 14, tsize, TXT, title);
+        if (tbadge) {                                         /* "we play on the real one": a green badge right behind the title, its dot breathes */
+            float bx = ax + 22 + text_width(title, tsize) + 18, bh = 38, by = hy + 14 + tsize * 0.58f - bh / 2;
+            float pu = 0.5f + 0.5f * sinf((float)SDL_GetTicks() * 0.004f);
+            set_additive(1); blob(bx + 19, by + bh / 2, 13, alpha(OKC, 0.30f + 0.30f * pu)); set_additive(0);
+            rrect(bx, by, u64w, bh, 10, alpha(OKC, 0.20f));
+            rrect(bx + 14, by + bh / 2 - 5, 10, 10, 5, OKC);
+            text(bx + 34, by + 4, 15, OKC, "C64 ULTIMATE");
+            text(bx + 34, by + 22, 11, alpha(OKC, 0.85f), "REAL HARDWARE");
+            if (clicked(bx, by, u64w, bh)) { u64_toggle(); click = 0; }              /* a click on it switches back to this computer */
+        }
         if (g_error[0]) {       /* in place of the subtitle (author, year), so it never overlaps the line */
             char em[160]; snprintf(em, sizeof em, "%s", g_error);
             fit_text(em, tmax, 14);
@@ -2645,6 +2789,20 @@ static void draw_ui(const vis_t *vs, double t, double dt) {
             }
             float ch = cwid * 0.40f, y0 = hy + (cwid > 150 ? 12 : 16);   /* small chips end above the tag row */
             if (cwid > 150 && ch > hh - 26) ch = hh - 26;
+            if (u64_on) {                                       /* "we play on the real one": the logo where the pulsing chip would be */
+                float lw = chipR - chipL, lh = hh - 26, lx = chipL, ly = hy + 13;
+                float pu = 0.5f + 0.5f * sinf((float)SDL_GetTicks() * 0.004f);
+                rrect(lx - 1, ly - 1, lw + 2, lh + 2, 13, alpha(OKC, 0.50f));
+                rrect(lx, ly, lw, lh, 12, CARD);
+                rrect(lx, ly, lw, lh, 12, alpha(OKC, 0.14f));
+                set_additive(1); blob(lx + 26, ly + lh / 2, 22, alpha(OKC, 0.28f + 0.30f * pu)); set_additive(0);
+                rrect(lx + 18, ly + lh / 2 - 7, 14, 14, 7, OKC);
+                text(lx + 46, ly + 9, 22, OKC, "C64 ULTIMATE");
+                text(lx + 46, ly + 37, 13, alpha(OKC, 0.90f), "REAL HARDWARE");
+                char rt[96]; u64_route_get(rt, sizeof rt);
+                if (rt[0]) { fit_text(rt, lw - 46 - 12, 12); text(lx + 46, ly + 56, 12, TXT, rt); }
+                if (clicked(lx, ly, lw, lh)) { u64_toggle(); click = 0; }              /* a click on it switches back to this computer */
+            } else
             for (int i = 0; i < nch; i++) {
                 float cxx = chipL + (cwid + cgap) * (float)i;
                 draw_sid(cxx, y0, cwid, tn->model[i], clvl[i < 3 ? i : 2], g_paused ? 0.0f : cbeat[i < 3 ? i : 2]);
@@ -2777,6 +2935,14 @@ static void draw_ui(const vis_t *vs, double t, double dt) {
                 click = 0;
             }
         }
+#if U64_OK
+        {   float gx = bx + bw - 22 - 170 - 44 - 50, gs = 34; int gh = hit(gx, cy - gs / 2, gs, gs);       /* the options: three sliders */
+            rrect(gx, cy - gs / 2, gs, gs, 10, alpha(gh ? VC[0] : EDGE, gh ? 0.30f : 0.35f));
+            col gc = gh ? TXT : DIM;
+            for (int k = 0; k < 3; k++) { float yy = cy - 8 + (float)k * 8; rect(gx + 8, yy, gs - 16, 2, gc); rrect(gx + 10 + (float)((k * 7 + 3) % 12), yy - 3, 6, 8, 3, gc); }
+            if (clicked(gx, cy - gs / 2, gs, gs)) { opt_show(0); click = 0; }
+        }
+#endif
         text(bx + 190, cy - 16, 11, FAINT, "Space pause  \xb7  Left/Right song  \xb7  Up/Down file");
         text(bx + 190, cy + 2, 11, FAINT, "1-4 mute voice/digi  \xb7  +/- volume  \xb7  F fullscreen  \xb7  Esc quit");
         float vx = bx + bw - 22 - 170, vyb = cy - 3;
@@ -3195,6 +3361,7 @@ static void iter(void) {
             switch (e.type) {
             case SDL_QUIT: running = 0; break;
             case SDL_MOUSEBUTTONDOWN:
+                if (opt_open) { if (e.button.button == SDL_BUTTON_LEFT) { opt_click = 1; opt_cx = (int)e.button.x; opt_cy = (int)e.button.y; } break; }      /* the options menu takes every click */
                 if (e.button.button == SDL_BUTTON_RIGHT) { rclick = 1; rclickx = (int)e.button.x; rclicky = (int)e.button.y; }
                 if (e.button.button == SDL_BUTTON_LEFT) {
                     click = 1; clickx = (int)e.button.x; clicky = (int)e.button.y; mouse_down = 1;
@@ -3206,6 +3373,7 @@ static void iter(void) {
                 break;
             case SDL_MOUSEBUTTONUP: if (e.button.button == SDL_BUTTON_LEFT) { mouse_down = 0; lp_on = 0; } break;
             case SDL_MOUSEWHEEL:
+                if (opt_open) break;
                 if (mx < 16 + 288 + 16) { if (browse) br_scroll -= e.wheel.y * 3; else list_scroll -= e.wheel.y * 3; }
                 break;
             case SDL_DROPFILE: {
@@ -3237,7 +3405,11 @@ static void iter(void) {
                 }
                 break;
 #endif
+            case SDL_TEXTINPUT:
+                if (opt_open && opt_edit) opt_text(e.text.text);
+                break;
             case SDL_KEYDOWN:
+                if (opt_open) { opt_key(&e); break; }
 #if defined(__APPLE__) && TARGET_OS_TV
                 if (tv_ctx_open) {                                                  /* the menu is open: Up / Down choose, Select acts, Menu closes */
                     switch (e.key.keysym.sym) {
@@ -3270,6 +3442,8 @@ static void iter(void) {
                 case SDLK_ESCAPE: running = 0; break;
 #endif
                 case SDLK_SPACE: g_paused = !g_paused; break;
+                case SDLK_u: u64_toggle(); break;
+                case SDLK_o: opt_show(0); break;
                 case SDLK_PAUSE:
 #if defined(__APPLE__) && TARGET_OS_TV
                     tv_press_toggle();
@@ -3316,6 +3490,9 @@ static void iter(void) {
             }
         }
         song_end_check();
+        u64_pause_sync(g_paused);
+        u64_volume_sync(g_vol);
+        if (u64_err) { u64_err = 0; snprintf(toast_txt, sizeof toast_txt, "C64 Ultimate: no answer"); toast_t = 3.0f; }
 #if defined(__APPLE__) && TARGET_OS_IPHONE
         ios_media_sync();
         if (g_bg) { job_poll(); SDL_Delay(100); return; }   /* in the background: no drawing, the sound goes on (and a tune fetched for CarPlay / the next button starts) */
@@ -3399,6 +3576,7 @@ static void iter(void) {
 #else
         if (click) { clickx = (int)(clickx * k); clicky = (int)(clicky * k); }
         if (rclick) { rclickx = (int)(rclickx * k); rclicky = (int)(rclicky * k); }
+        if (opt_click) { opt_cx = (int)(opt_cx * k); opt_cy = (int)(opt_cy * k); }      /* the options menu: the same view units as the other clicks */
 #endif
         if (ctx_on && click) {                               /* click on the open menu: Share / Info; any click closes it */
             if (clickx >= ctx_x && clickx < ctx_x + CTX_W && clicky >= ctx_y && clicky < ctx_y + ctx_h()) {
@@ -3484,6 +3662,7 @@ static void iter(void) {
         tv_ctx_draw(view_w, view_h);
 #endif
         draw_ctx_menu(dt);
+        draw_options();
         set_additive(0);
         flush();
         {   /* test tool: the pictures of the turning C64 for the CarPlay cover, one per frame after the first 8 (see c64_frame_dump) */
@@ -3529,6 +3708,9 @@ int main(int argc, char **argv) {
     win_env_init();                                   /* HOME, XDG_CONFIG_HOME, XDG_CACHE_HOME from the Windows user folders */
 #endif
     ngsid_config_default(&g_cfg);
+#if U64_OK
+    { char fp[1000]; if (!fav_file(fp, sizeof fp, 0)) { char *sl = strrchr(fp, '/'); if (sl) *sl = 0; u64_configure(fp); } else u64_configure(NULL); }
+#endif
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--pal")) g_pal_override = 1;
         else if (!strcmp(argv[i], "--ntsc")) g_pal_override = 0;
@@ -3632,6 +3814,8 @@ int main(int argc, char **argv) {
     if (getenv("NGSID_TEST_ORB")) g_orb = 1;                        /* test hook: start with the orb instead of the voices */
     if (getenv("NGSID_TEST_NOTES")) g_orb = 2;                      /* test hook: start with the notes */
     if (getenv("NGSID_TEST_INFO")) g_orb = 3;                       /* test hook: start with the info view */
+    if (getenv("NGSID_TEST_OPTIONS")) opt_show(0);                  /* test hook: the options menu open */
+    if (getenv("NGSID_TEST_U64BADGE")) u64_on = 1;                  /* test hook: the C64 Ultimate badge without a machine (no worker: nothing is sent) */
     if (getenv("NGSID_TEST_TOGGLE")) fav_toggle(getenv("NGSID_TEST_TOGGLE"));   /* test hook: favorite on / off for this HVSC path at the start */
     if (getenv("NGSID_TEST_CTX") && nfav) { snprintf(ctx_rel, sizeof ctx_rel, "%s", fav[atoi(getenv("NGSID_TEST_CTX")) % nfav].rel); ctx_on = 1; ctx_x = 60; ctx_y = 60; }   /* test hook: the open context menu */
     fav_last_load();
@@ -3671,6 +3855,7 @@ int main(int argc, char **argv) {
 #else
     while (running) iter();
 #endif
+    u64_finish();                                                     /* the C64 Ultimate gets its settings back */
     if (g_dev) { SDL_CloseAudioDevice(g_dev); }
     tune_free(g_tune);
     gfx_shutdown();

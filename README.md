@@ -60,6 +60,16 @@ Keys: `Space` pause, `Left/Right` song, `Up/Down` file, `1`-`3` mute voices, `4`
 click the playlist, drag the volume bar. Right click a tune of the online HVSC (Share, Info, Add Favorite):
 the FAV tab keeps your favorites in `~/.config/ngsid/favorites.txt` (in the browser: local storage); nothing is uploaded. Started without a file or folder, ngSid opens the FAV tab and plays the favorite you listened to last (`lastfav.txt` next to the favorites; in the browser the tab is selected, nothing starts by itself).
 
+### C64 Ultimate as the sound output (Linux, macOS)
+
+If you own a C64 Ultimate / Ultimate 64 on the same network, ngSid can play the tune on the real machine while it keeps showing the notes, effects and spectrum from its own (muted) engine.
+Put the machine's address in `~/.config/ngsid/c64u.txt` (first line) or set `NGSID_C64U=<address>`, then press `U` or click the turning C64 in the header. Click the green badge (or press `U`) to go back.
+
+- The tune is uploaded through the REST API (`/v1/runners:sidplay`); pause and the volume slider follow (`machine:pause`, `Vol Master`).
+- Which chip plays: per SID of the tune a socket that holds the model the tune asks for, else an UltiSID (also for "any model"); a third SID takes the socket that fits best. The others are unmapped and muted in the machine's mixer. The Info page shows it ("PLAYS ON").
+- The changes go to the running configuration only (never to the flash) and are put back when you switch it off or quit. A network password on the machine is not supported yet.
+- Muting single voices (`1`-`3`) only affects the display: the real chip cannot be muted per voice.
+
 Options:
 
 | Option | Meaning |

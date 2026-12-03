@@ -328,9 +328,14 @@ static int g_pal_override = -1;
 static int g_sid_model = -1;      /* -1 = from the tune */
 static unsigned g_mute;
 static float g_vol = 0.8f;
+static int g_xfade = 1;                    /* SETUP: at the end of a tune the next one fades in over the last seconds of the old one (local sound only) */
+#define XFADE_MS 3000
 #include "u64.inc"                                    /* the C64 Ultimate as the sound output (desktop) */
 static int g_paused;
 static tune_t *g_tune;      /* swapped under SDL_LockAudioDevice */
+static tune_t *g_xf_old;    /* the tune that is fading out (its engine still renders in audio_cb); freed by the main thread when g_xf_left has run out */
+static int g_xf_left, g_xf_total;        /* frames of the fade still to go / in all */
+static Uint32 g_xf_want_until;           /* the end check asked for a fade: the next tune_load before this tick takes it */
 static vis_t g_vis;
 /* the last seconds of g_vis, one entry per rendered block (with the peak of that block): the picture shows the state that is heard now. AirPlay buffers about
  * two seconds, so the voices, notes, spectrum and levels are taken from that long ago (only where the output reports a latency: iOS) */
@@ -369,13 +374,24 @@ static void audio_cb(void *ud, Uint8 *stream, int len) {
             pos = 0;
             const float gain = g_vol * 1.6f;
             float pk[2] = { 0, 0 };
+            int16_t oraw[NGSID_BLOCK * 2]; int xf = 0;
+            static double dco[2] = { 0, 0 };
+            if (g_xf_old && g_xf_left > 0 && g_xf_old->e && !engine_error(g_xf_old->e)) { xf = engine_render(g_xf_old->e, oraw, NGSID_BLOCK) > 0; }
             for (int i = 0; i < have; i++) {
+                float gn = 1, go = 0;
+                if (g_xf_old && g_xf_left > 0) {                  /* equal power: the old tune goes down, the new one up */
+                    float p = 1.0f - (float)g_xf_left / (float)g_xf_total;
+                    gn = sinf(p * 1.5707963f); go = cosf(p * 1.5707963f);
+                    g_xf_left--;
+                }
                 for (int c = 0; c < 2; c++) {
                     double x = raw[i * 2 + c];
                     dc[c] += (x - dc[c]) * 0.0005;      /* tiny offsets of the emulated chip */
-                    float a = fabsf((float)((x - dc[c]) * gain / 32768.0));
+                    double y = (x - dc[c]) * gn;
+                    if (xf) { double xo = oraw[i * 2 + c]; dco[c] += (xo - dco[c]) * 0.0005; y += (xo - dco[c]) * go; }
+                    float a = fabsf((float)(y * gain / 32768.0));
                     if (a > pk[c]) pk[c] = a;
-                    int v = (int)((x - dc[c]) * gain);
+                    int v = (int)(y * gain);
                     if (v > 32767) v = 32767;
                     if (v < -32768) v = -32768;
                     stage[i * 2 + c] = (int16_t)v;
@@ -583,11 +599,18 @@ static int tune_load(const char *path, int song, tune_t **out_info) {
     tm_reset();
     if (u64_on && u64_started_ok()) u64_hold = 1;       /* the engine waits for the C64 Ultimate (see u64.inc) */
     if (g_dev) SDL_LockAudioDevice(g_dev);
-    tune_t *old = g_tune;
+    tune_t *old = g_tune, *gone = g_xf_old;
+    g_xf_old = NULL; g_xf_left = 0;
+    if (old && old->e && t->e && g_xfade && !u64_on && SDL_GetTicks() < g_xf_want_until && g_dev) {       /* the end of a tune: the old engine plays on while the new one fades in */
+        g_xf_old = old; g_xf_total = g_xf_left = XFADE_MS * g_rate / 1000; old = NULL;
+        if (getenv("NGSID_TEST_LEN_MS")) fprintf(stderr, "XFADE start %u\n", SDL_GetTicks());
+    }
+    g_xf_want_until = 0;
     g_tune = t;
     memset(&g_vis, 0, sizeof g_vis);
     g_hist_n = 0;
     if (g_dev) SDL_UnlockAudioDevice(g_dev);
+    tune_free(gone);
     tune_free(old);
     u64_play(t->buf, t->len, song, &t->info);                    /* the real machine plays it too, if it is the output */
     (void)out_info;
@@ -605,6 +628,7 @@ static void tune_lookup_len(tune_t *t) {
 static int tune_len_ms(tune_t *t, int *known) {
     if (known) *known = 0;
     if (!t) return 0;
+    { static int tl = -1; if (tl < 0) { const char *e = getenv("NGSID_TEST_LEN_MS"); tl = e ? atoi(e) : 0; } if (tl > 0) return tl; }     /* test: a short length for every tune */
     tune_lookup_len(t);
     int ms = t->slen_state == 1 ? hvsc_songlen_ms(t->slen, t->song) : 0;
     if (ms > 0) { if (known) *known = 1; return ms; }
@@ -986,11 +1010,20 @@ static void step_tune(int delta) {
 
 /* the end of the sub tune (its HVSC length, else DEFAULT_LEN_MS): on to the next one, as the next button does */
 static void song_end_check(void) {
+    if (g_xf_old && g_xf_left <= 0) {                                   /* the fade is over: the old engine goes */
+        if (g_dev) SDL_LockAudioDevice(g_dev);
+        tune_t *o = g_xf_old; g_xf_old = NULL;
+        if (g_dev) SDL_UnlockAudioDevice(g_dev);
+        tune_free(o);
+        if (getenv("NGSID_TEST_LEN_MS")) fprintf(stderr, "XFADE end %u\n", SDL_GetTicks());
+    }
     tune_t *t = g_tune;
     if (!t || !t->e || g_paused || t->advanced || SDL_AtomicGet(&job.state)) return;
     int ms = tune_len_ms(t, NULL);
-    if (ms <= 0 || (double)g_vis.frames * 1000.0 / g_rate < ms) return;
+    int fade = g_xfade && !u64_on && ms >= 4 * XFADE_MS ? XFADE_MS : 0;           /* the new tune starts that much before the end */
+    if (ms <= 0 || (double)g_vis.frames * 1000.0 / g_rate < ms - fade) return;
     t->advanced = 1;
+    if (fade) g_xf_want_until = SDL_GetTicks() + 4000;
     step_tune(1);
 }
 
@@ -1972,7 +2005,7 @@ static void draw_options(void) {
         u64_find = 0; snprintf(u64_host, sizeof u64_host, "%s", u64_found); snprintf(opt_buf, sizeof opt_buf, "%s", u64_host);
         opt_edit = 0; u64_save(); u64_stat_start();
     }
-    const float W = 560, H = 320, px = (view_w - W) / 2, py = (view_h - H) / 2;
+    const float W = 560, H = 410, px = (view_w - W) / 2, py = (view_h - H) / 2;
     if (opt_click && !(opt_cx >= px && opt_cx < px + W && opt_cy >= py && opt_cy < py + H)) { opt_open = 0; opt_edit = 0; SDL_StopTextInput(); opt_click = 0; return; }       /* a click outside closes */
     rect(0, 0, view_w, view_h, alpha(BG0, 0.62f));
     rrect(px - 1, py - 1, W + 2, H + 2, 15, alpha(EDGE, 0.9f)); rrect(px, py, W, H, 14, CARDHI);
@@ -2016,6 +2049,17 @@ static void draw_options(void) {
     rrect(fx + (on ? sw - sh + 3 : 3), sy + 3, sh - 6, sh - 6, (sh - 6) / 2, sd ? TXT : FAINT);
     text(fx + sw + 14, ry + 2, 14, on ? OKC : DIM, on ? "Sound from the C64 Ultimate" : "Sound from this computer");
     if (opt_clicked(fx, sy, sw + 220, sh) && sd) u64_toggle();
+    ry += 52;
+    text(px + 26, ry - 14, 12, DIM, "PLAYBACK");
+    rect(px + 26, ry + 4, W - 52, 1, alpha(EDGE, 0.5f));
+    ry += 22;
+    {   int xh = hit(fx, ry - 3, sw + 300, sh);
+        rrect(fx, ry - 3, sw, sh, 14, g_xfade ? alpha(OKC, 0.55f) : alpha(xh ? VC[0] : FAINT, 0.30f));
+        rrect(fx + (g_xfade ? sw - sh + 3 : 3), ry, sh - 6, sh - 6, (sh - 6) / 2, TXT);
+        text(px + 26, ry + 2, 14, DIM, "Crossfade");
+        text(fx + sw + 14, ry + 2, 14, g_xfade ? OKC : DIM, g_xfade ? "3 s into the next tune (this computer's sound)" : "off: tunes follow each other");
+        if (opt_clicked(fx, ry - 3, sw + 300, sh)) { g_xfade = !g_xfade; u64_save(); }
+    }
     text(px + 26, py + H - 38, 12, FAINT, "Click the field to type the address, Enter keeps it, Esc closes");
     opt_click = 0;
 }
@@ -3950,6 +3994,7 @@ int main(int argc, char **argv) {
 #endif
     u64_finish();                                                     /* the C64 Ultimate gets its settings back */
     if (g_dev) { SDL_CloseAudioDevice(g_dev); }
+    tune_free(g_xf_old); g_xf_old = NULL;
     tune_free(g_tune);
     gfx_shutdown();
 #if !defined(__EMSCRIPTEN__) && !defined(__APPLE__)

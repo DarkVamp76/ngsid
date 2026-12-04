@@ -744,7 +744,11 @@ static void play_index(int idx, int song) {
     if (idx < 0 || idx >= npl) return;
     cur = idx;
     list_follow = 1;
-    if (u64_dir_want && !u64_dir_fell) { u64_direct = 1; u64_ult_only = 0; u64_dir_overload = 0; }       /* every tune tries direct mode first */
+#ifdef U64_NODIRECT
+    u64_direct = 0; u64_ult_only = u64_dir_want; u64_dir_overload = 0;       /* iOS: the machine's own player, Disco mode on the UltiSIDs */
+#else
+    if (u64_dir_want && !u64_dir_fell) { u64_direct = 1; u64_ult_only = 0; u64_dir_overload = 0; }
+#endif       /* every tune tries direct mode first */
     if (!pl[idx].path[0] && pl[idx].rel) {          /* entry of a folder link: fetched when it is played */
         char file[512];
         if (hvsc_fetch(pl[idx].rel, file, sizeof file) != 0) { snprintf(g_error, sizeof g_error, "%s: HVSC unreachable", pl[idx].label); return; }
@@ -1150,6 +1154,9 @@ static void u64_toggle(void) {                         /* key U: the sound comes
     if (u64_on) {
         u64_start_worker();
         u64_want_pause = 0; u64_sent_pause = 0;
+#ifdef U64_NODIRECT
+        u64_ult_only = u64_dir_want; u64_direct = u64_dir_want;      /* Disco mode (iOS): the tune starts again, the sockets go off */
+#endif
         if (u64_direct && cur >= 0) play_index(cur, cur_song);          /* direct mode: the tune starts again, so that its init writes reach the chip too */
         else if (g_tune) u64_play(g_tune->buf, g_tune->len, g_tune->song, &g_tune->info);
         snprintf(toast_txt, sizeof toast_txt, "Sound from the C64 Ultimate");
@@ -2017,13 +2024,21 @@ static void opt_key(const SDL_Event *e) {
     }
     if (k == SDLK_o || k == SDLK_RETURN) opt_open = 0;
 }
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+#define OPT_T(short_, long_) short_
+#else
+#define OPT_T(short_, long_) long_
+#endif
+static void opt_desc(float x, float y, col c, const char *t, float right) {      /* a switch's description, cut to the panel */
+    char b[160]; snprintf(b, sizeof b, "%s", t); fit_text(b, right - x, 14); text(x, y, 14, c, b);
+}
 static void draw_options(void) {
     if (!opt_open) { opt_click = 0; return; }
     if (u64_find == 2) {                                     /* the search found it: take it */
         u64_find = 0; snprintf(u64_host, sizeof u64_host, "%s", u64_found); snprintf(opt_buf, sizeof opt_buf, "%s", u64_host);
         opt_edit = 0; u64_save(); u64_stat_start();
     }
-    const float W = 560, H = u64_on ? 504 : 460, px = (view_w - W) / 2, py = (view_h - H) / 2;
+    const float W = view_w - 24 < 560 ? view_w - 24 : 560, H = 460, px = (view_w - W) / 2, py = (view_h - H) / 2;
     if (opt_click && !(opt_cx >= px && opt_cx < px + W && opt_cy >= py && opt_cy < py + H)) { opt_open = 0; opt_edit = 0; SDL_StopTextInput(); opt_click = 0; return; }       /* a click outside closes */
     rect(0, 0, view_w, view_h, alpha(BG0, 0.62f));
     rrect(px - 1, py - 1, W + 2, H + 2, 15, alpha(EDGE, 0.9f)); rrect(px, py, W, H, 14, CARDHI);
@@ -2034,7 +2049,7 @@ static void draw_options(void) {
     if (opt_clicked(xx, xy, 32, 32)) { opt_open = 0; opt_edit = 0; SDL_StopTextInput(); opt_click = 0; return; }
     text(px + 26, py + 74, 12, DIM, "C64 ULTIMATE");
     rect(px + 26, py + 92, W - 52, 1, alpha(EDGE, 0.5f));
-    float ry = py + 110, fx = px + 130, fw = 236, fh = 34;
+    float ry = py + 110, fx = px + 130, fw = W - 130 - 26 - 12 - 96 < 236 ? W - 130 - 26 - 12 - 96 : 236, fh = 34;
     text(px + 26, ry + 9, 14, DIM, "Address");
     rrect(fx - 1, ry - 1, fw + 2, fh + 2, 9, opt_edit ? alpha(VC[0], 0.9f) : alpha(EDGE, 0.8f)); rrect(fx, ry, fw, fh, 8, BG1);
     if (!opt_edit && !u64_host[0]) text(fx + 12, ry + 9, 15, FAINT, "e.g. 192.168.1.20");
@@ -2065,17 +2080,18 @@ static void draw_options(void) {
     int on = u64_on, sd = u64_host[0] != 0, sho = hit(fx, sy, sw + 220, sh);
     rrect(fx, sy, sw, sh, 14, on ? alpha(OKC, 0.55f) : alpha(sho && sd ? VC[0] : FAINT, 0.30f));
     rrect(fx + (on ? sw - sh + 3 : 3), sy + 3, sh - 6, sh - 6, (sh - 6) / 2, sd ? TXT : FAINT);
-    text(fx + sw + 14, ry + 2, 14, on ? OKC : DIM, on ? "Sound from the C64 Ultimate" : "Sound from this computer");
+    opt_desc(fx + sw + 14, ry + 2, on ? OKC : DIM, on ? OPT_T("C64 Ultimate", "Sound from the C64 Ultimate") : OPT_T("This device", "Sound from this computer"), px + W - 20);
     if (opt_clicked(fx, sy, sw + 220, sh) && sd) u64_toggle();
     ry += 52;
     text(px + 26, ry - 14, 12, DIM, "PLAYBACK");
     rect(px + 26, ry + 4, W - 52, 1, alpha(EDGE, 0.5f));
     ry += 22;
+    if (!u64_on) {                                                 /* crossfade and filter belong to this computer's engine: not shown while the C64 Ultimate plays */
     {   int xh = hit(fx, ry - 3, sw + 300, sh);
         rrect(fx, ry - 3, sw, sh, 14, g_xfade ? alpha(OKC, 0.55f) : alpha(xh ? VC[0] : FAINT, 0.30f));
         rrect(fx + (g_xfade ? sw - sh + 3 : 3), ry, sh - 6, sh - 6, (sh - 6) / 2, TXT);
         text(px + 26, ry + 2, 14, DIM, "Crossfade");
-        text(fx + sw + 14, ry + 2, 14, g_xfade ? OKC : DIM, g_xfade ? "3 s into the next tune (this computer's sound)" : "off: tunes follow each other");
+        opt_desc(fx + sw + 14, ry + 2, g_xfade ? OKC : DIM, g_xfade ? OPT_T("3 s into next tune", "3 s into the next tune (local sound)") : OPT_T("off", "off: tunes follow each other"), px + W - 20);
         if (opt_clicked(fx, ry - 3, sw + 300, sh)) { g_xfade = !g_xfade; u64_save(); }
     }
     ry += 44;
@@ -2083,7 +2099,7 @@ static void draw_options(void) {
         rrect(fx, ry - 3, sw, sh, 14, g_resid_filter ? alpha(OKC, 0.55f) : alpha(xh ? VC[0] : FAINT, 0.30f));
         rrect(fx + (g_resid_filter ? sw - sh + 3 : 3), ry, sh - 6, sh - 6, (sh - 6) / 2, TXT);
         text(px + 26, ry + 2, 14, DIM, "6581 filter");
-        text(fx + sw + 14, ry + 2, 14, g_resid_filter ? OKC : DIM, g_resid_filter ? "reSIDfp default filter" : "ngSid filter (measured on a real 6581)");
+        opt_desc(fx + sw + 14, ry + 2, g_resid_filter ? OKC : DIM, g_resid_filter ? OPT_T("reSIDfp default", "reSIDfp default filter") : OPT_T("ngSid (real 6581)", "ngSid filter (measured on a real 6581)"), px + W - 20);
         if (opt_clicked(fx, ry - 3, sw + 300, sh)) {
             g_resid_filter = !g_resid_filter; engine_set_filter6581(g_resid_filter); u64_save();
             if (g_dev) SDL_LockAudioDevice(g_dev);
@@ -2091,19 +2107,29 @@ static void draw_options(void) {
             if (g_dev) SDL_UnlockAudioDevice(g_dev);
         }
     }
+    }
     if (u64_on) {                                                  /* only while the C64 Ultimate plays */
-        ry += 44;
         int xh = hit(fx, ry - 3, sw + 300, sh);
         rrect(fx, ry - 3, sw, sh, 14, u64_dir_want ? alpha(OKC, 0.55f) : alpha(xh ? VC[0] : FAINT, 0.30f));
         rrect(fx + (u64_dir_want ? sw - sh + 3 : 3), ry, sh - 6, sh - 6, (sh - 6) / 2, TXT);
         text(px + 26, ry + 2, 14, DIM, "Disco mode");
-        text(fx + sw + 14, ry + 2, 14, u64_dir_want ? OKC : DIM, u64_dir_want ? "the LEDs blink (real chips; fast tunes on the UltiSIDs)" : "off: the C64 Ultimate player runs the tune");
+        opt_desc(fx + sw + 14, ry + 2, u64_dir_want ? OKC : DIM, u64_dir_want ? OPT_T("LEDs blink", "LEDs blink (fast tunes on UltiSIDs)") : OPT_T("off", "off: its own player runs the tune"), px + W - 20);
         if (opt_clicked(fx, ry - 3, sw + 300, sh)) {
+#ifdef U64_NODIRECT
+            u64_dir_want = !u64_dir_want; u64_direct = 0; u64_ult_only = u64_dir_want; u64_dir_overload = 0; u64_save();
+            snprintf(toast_txt, sizeof toast_txt, u64_dir_want ? "Disco mode on: LEDs via the UltiSIDs" : "Disco mode off"); toast_t = 2.5f;
+#else
             u64_dir_want = !u64_dir_want; u64_direct = u64_dir_want; u64_ult_only = 0; u64_dir_overload = 0; u64_save();
+            snprintf(toast_txt, sizeof toast_txt, u64_dir_want ? "Disco mode on: real chips, LEDs blink" : "Disco mode off"); toast_t = 2.5f;
+#endif
             if (u64_started_ok()) { u64_dir_setup(); if (cur >= 0) play_index(cur, cur_song); }       /* the tune starts again in the new way */
         }
     }
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+    text(px + 26, py + H - 38, 12, FAINT, "Tap the field to type the address, Return keeps it");
+#else
     text(px + 26, py + H - 38, 12, FAINT, "Click the field to type the address, Enter keeps it, Esc closes");
+#endif
     opt_click = 0;
 }
 #else
@@ -2622,7 +2648,18 @@ static void draw_ui_portrait(const vis_t *vs, double t, double dt) {
             text(lx + (lw - text_width("LIST", 12)) / 2, cy - 8, 12, g_plopen ? VC[2] : TXT, "LIST");
             if (clicked(lx, cy - 16, lw, 32)) { g_plopen = !g_plopen; if (g_plopen) list_follow = 1; click = 0; }
         }
-        float vx = bx + 250, vw = bw - 250 - 22 - (g_sa_r > 0 ? 30.0f : 0.0f), vyb = cy - 3;      /* (the closed Duo: narrower, clear of the rounded corner of the display) */
+        float vx0 = 250;
+#if U64_OK
+        {   /* the setup (C64 Ultimate address, output switch, playback options) */
+            float sx = bx + 232, sw2 = 66;
+            int hv = hit(sx, cy - 16, sw2, 32);
+            rrect(sx, cy - 16, sw2, 32, 9, alpha(opt_open ? VC[2] : (hv ? VC[0] : EDGE), opt_open ? 0.28f : 0.35f));
+            text(sx + (sw2 - text_width("SETUP", 12)) / 2, cy - 8, 12, u64_on ? OKC : TXT, "SETUP");
+            if (clicked(sx, cy - 16, sw2, 32)) { opt_show(0); click = 0; }
+            vx0 = 316;
+        }
+#endif
+        float vx = bx + vx0, vw = bw - vx0 - 22 - (g_sa_r > 0 ? 30.0f : 0.0f), vyb = cy - 3;      /* (the closed Duo: narrower, clear of the rounded corner of the display) */
         rrect(vx, vyb, vw, 6, 3, alpha(FAINT, 0.4f));
         rrect(vx, vyb, 6 + (vw - 6) * g_vol, 6, 3, VC[0]);
         rrect(vx + (vw - 6) * g_vol - 3, vyb - 6, 18, 18, 9, TXT);
@@ -3758,9 +3795,11 @@ static void iter(void) {
 #if defined(__APPLE__) && TARGET_OS_IPHONE
         /* iOS: the event coordinates know nothing of the safe area: a tap is where the pointer is now (mx, my, already in view units) */
         if (click) { clickx = (int)mx; clicky = (int)my; }
+        if (opt_click) { opt_cx = (int)mx; opt_cy = (int)my; }                  /* the same for the options menu */
         if (rclick) { rclickx = (int)mx; rclicky = (int)my; }
 #else
         if (click) { clickx = (int)(clickx * k); clicky = (int)(clicky * k); }
+        if (opt_click) { opt_cx = (int)(opt_cx * k); opt_cy = (int)(opt_cy * k); }
         if (rclick) { rclickx = (int)(rclickx * k); rclicky = (int)(rclicky * k); }
         if (opt_click) { opt_cx = (int)(opt_cx * k); opt_cy = (int)(opt_cy * k); }      /* the options menu: the same view units as the other clicks */
 #endif

@@ -1,7 +1,7 @@
 /* C64 Ultimate: plays the tune on the real machine through its REST API (http://<host>/v1/runners:sidplay, machine:pause / resume / reset).
  * ngSid keeps running its own engine, muted, so the notes, effects, spectrum and the 3D C64 stay in step with what the hardware plays.
  * The host comes from NGSID_C64U or the first line of c64u.txt in the config folder (next to favorites.txt). No password: the device
- * has none unless one is set (then it would be the X-Password header, not supported yet). Desktop only (Linux, macOS, Windows).
+ * has none unless one is set (then it would be the X-Password header, not supported yet). Linux, macOS, Windows and iOS (not tvOS, not the browser).
  *
  * Which chip plays: the machine has four SID devices (UltiSID 1 and 2, SID socket 1 and 2). Per SID of the tune: a socket whose chip
  * is the model the tune asks for, else an UltiSID (also for "any model"). A third SID takes the socket that fits best. The others are
@@ -17,8 +17,11 @@ typedef SOCKET u64_fd;
 #define U64_SEND(fd, p, n) send((fd), (p), (int)(n), 0)
 #define U64_RECV(fd, p, n) recv((fd), (p), (int)(n), 0)
 static void u64_net_init(void) { static int done; if (!done) { WSADATA w; WSAStartup(MAKEWORD(2, 2), &w); done = 1; } }
-#elif !defined(__EMSCRIPTEN__) && !(defined(__APPLE__) && (TARGET_OS_IPHONE || TARGET_OS_TV))
+#elif !defined(__EMSCRIPTEN__) && !(defined(__APPLE__) && TARGET_OS_TV)
 #define U64_OK 1
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+#define U64_NODIRECT 1                  /* iOS (Wi-Fi): no direct writes, always the machine's own player (Disco mode = the UltiSIDs only) */
+#endif
 #include <sys/socket.h>
 #include <netinet/tcp.h>
 #include <sys/ioctl.h>
@@ -526,6 +529,9 @@ static void u64_save_host(void) {                                               
     fprintf(f, "%s\nlead=%d\nxfade=%d\nresidfilter=%d\ndirect=%d\n", u64_host, u64_lead_ms, g_xfade, g_resid_filter, u64_dir_want); fclose(f);
 }
 static void u64_dir_setup(void) {                      /* direct mode: ring, sender thread and the tap into the engine (once) */
+#ifdef U64_NODIRECT
+    return;
+#endif
     if (!u64_dir_want || u64_evmx) return;
     u64_evmx = SDL_CreateMutex(); u64_evq = (u64_ev *)calloc(U64_EVN, sizeof(u64_ev));
     SDL_Thread *dt = SDL_CreateThread(u64_dma_worker, "c64u-dma", NULL); if (dt) SDL_DetachThread(dt);

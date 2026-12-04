@@ -2017,6 +2017,9 @@ static void opt_key(const SDL_Event *e) {
     }
     if (k == SDLK_o || k == SDLK_RETURN) opt_open = 0;
 }
+static void opt_desc(float x, float y, col c, const char *t, float right) {      /* a switch's description, cut to the panel */
+    char b[160]; snprintf(b, sizeof b, "%s", t); fit_text(b, right - x, 14); text(x, y, 14, c, b);
+}
 static void draw_options(void) {
     if (!opt_open) { opt_click = 0; return; }
     if (u64_find == 2) {                                     /* the search found it: take it */
@@ -2065,7 +2068,7 @@ static void draw_options(void) {
     int on = u64_on, sd = u64_host[0] != 0, sho = hit(fx, sy, sw + 220, sh);
     rrect(fx, sy, sw, sh, 14, on ? alpha(OKC, 0.55f) : alpha(sho && sd ? VC[0] : FAINT, 0.30f));
     rrect(fx + (on ? sw - sh + 3 : 3), sy + 3, sh - 6, sh - 6, (sh - 6) / 2, sd ? TXT : FAINT);
-    text(fx + sw + 14, ry + 2, 14, on ? OKC : DIM, on ? "Sound from the C64 Ultimate" : "Sound from this computer");
+    opt_desc(fx + sw + 14, ry + 2, on ? OKC : DIM, on ? "Sound from the C64 Ultimate" : "Sound from this computer", px + W - 20);
     if (opt_clicked(fx, sy, sw + 220, sh) && sd) u64_toggle();
     ry += 52;
     text(px + 26, ry - 14, 12, DIM, "PLAYBACK");
@@ -2075,7 +2078,7 @@ static void draw_options(void) {
         rrect(fx, ry - 3, sw, sh, 14, g_xfade ? alpha(OKC, 0.55f) : alpha(xh ? VC[0] : FAINT, 0.30f));
         rrect(fx + (g_xfade ? sw - sh + 3 : 3), ry, sh - 6, sh - 6, (sh - 6) / 2, TXT);
         text(px + 26, ry + 2, 14, DIM, "Crossfade");
-        text(fx + sw + 14, ry + 2, 14, g_xfade ? OKC : DIM, g_xfade ? "3 s into the next tune (local sound)" : "off: tunes follow each other");
+        opt_desc(fx + sw + 14, ry + 2, g_xfade ? OKC : DIM, g_xfade ? "3 s into the next tune (local sound)" : "off: tunes follow each other", px + W - 20);
         if (opt_clicked(fx, ry - 3, sw + 300, sh)) { g_xfade = !g_xfade; u64_save(); }
     }
     ry += 44;
@@ -2083,7 +2086,7 @@ static void draw_options(void) {
         rrect(fx, ry - 3, sw, sh, 14, g_resid_filter ? alpha(OKC, 0.55f) : alpha(xh ? VC[0] : FAINT, 0.30f));
         rrect(fx + (g_resid_filter ? sw - sh + 3 : 3), ry, sh - 6, sh - 6, (sh - 6) / 2, TXT);
         text(px + 26, ry + 2, 14, DIM, "6581 filter");
-        text(fx + sw + 14, ry + 2, 14, g_resid_filter ? OKC : DIM, g_resid_filter ? "reSIDfp default filter" : "ngSid filter (measured on a real 6581)");
+        opt_desc(fx + sw + 14, ry + 2, g_resid_filter ? OKC : DIM, g_resid_filter ? "reSIDfp default filter" : "ngSid filter (measured on a real 6581)", px + W - 20);
         if (opt_clicked(fx, ry - 3, sw + 300, sh)) {
             g_resid_filter = !g_resid_filter; engine_set_filter6581(g_resid_filter); u64_save();
             if (g_dev) SDL_LockAudioDevice(g_dev);
@@ -2097,7 +2100,7 @@ static void draw_options(void) {
         rrect(fx, ry - 3, sw, sh, 14, u64_dir_want ? alpha(OKC, 0.55f) : alpha(xh ? VC[0] : FAINT, 0.30f));
         rrect(fx + (u64_dir_want ? sw - sh + 3 : 3), ry, sh - 6, sh - 6, (sh - 6) / 2, TXT);
         text(px + 26, ry + 2, 14, DIM, "Disco mode");
-        text(fx + sw + 14, ry + 2, 14, u64_dir_want ? OKC : DIM, u64_dir_want ? "LEDs blink (fast tunes on UltiSIDs)" : "off: its own player runs the tune");
+        opt_desc(fx + sw + 14, ry + 2, u64_dir_want ? OKC : DIM, u64_dir_want ? "LEDs blink (fast tunes on UltiSIDs)" : "off: its own player runs the tune", px + W - 20);
         if (opt_clicked(fx, ry - 3, sw + 300, sh)) {
             u64_dir_want = !u64_dir_want; u64_direct = u64_dir_want; u64_ult_only = 0; u64_dir_overload = 0; u64_save();
             if (u64_started_ok()) { u64_dir_setup(); if (cur >= 0) play_index(cur, cur_song); }       /* the tune starts again in the new way */

@@ -593,6 +593,7 @@ static void u64_finish(void) {
 }
 #else
 static int u64_direct, u64_dir_want, u64_dir_fell, u64_dir_overload, u64_runner_on, u64_ult_only;      /* no C64 Ultimate support in this build */
+static const char *u64_dir_why = "";
 static void u64_dir_setup(void) {}
 static void u64_play(const uint8_t *buf, size_t len, int song, const psid_info *pi) { (void)buf; (void)len; (void)song; (void)pi; }
 static void u64_pause_sync(int paused) { (void)paused; }

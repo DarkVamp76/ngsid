@@ -744,7 +744,11 @@ static void play_index(int idx, int song) {
     if (idx < 0 || idx >= npl) return;
     cur = idx;
     list_follow = 1;
-    if (u64_dir_want && !u64_dir_fell) { u64_direct = 1; u64_ult_only = 0; u64_dir_overload = 0; }       /* every tune tries direct mode first */
+#ifdef U64_NODIRECT
+    u64_direct = 0; u64_ult_only = u64_dir_want; u64_dir_overload = 0;       /* iOS: the machine's own player, Disco mode on the UltiSIDs */
+#else
+    if (u64_dir_want && !u64_dir_fell) { u64_direct = 1; u64_ult_only = 0; u64_dir_overload = 0; }
+#endif       /* every tune tries direct mode first */
     if (!pl[idx].path[0] && pl[idx].rel) {          /* entry of a folder link: fetched when it is played */
         char file[512];
         if (hvsc_fetch(pl[idx].rel, file, sizeof file) != 0) { snprintf(g_error, sizeof g_error, "%s: HVSC unreachable", pl[idx].label); return; }
@@ -1150,6 +1154,9 @@ static void u64_toggle(void) {                         /* key U: the sound comes
     if (u64_on) {
         u64_start_worker();
         u64_want_pause = 0; u64_sent_pause = 0;
+#ifdef U64_NODIRECT
+        u64_ult_only = u64_dir_want; u64_direct = u64_dir_want;      /* Disco mode (iOS): the tune starts again, the sockets go off */
+#endif
         if (u64_direct && cur >= 0) play_index(cur, cur_song);          /* direct mode: the tune starts again, so that its init writes reach the chip too */
         else if (g_tune) u64_play(g_tune->buf, g_tune->len, g_tune->song, &g_tune->info);
         snprintf(toast_txt, sizeof toast_txt, "Sound from the C64 Ultimate");
@@ -2108,7 +2115,13 @@ static void draw_options(void) {
         text(px + 26, ry + 2, 14, DIM, "Disco mode");
         opt_desc(fx + sw + 14, ry + 2, u64_dir_want ? OKC : DIM, u64_dir_want ? OPT_T("LEDs blink", "LEDs blink (fast tunes on UltiSIDs)") : OPT_T("off", "off: its own player runs the tune"), px + W - 20);
         if (opt_clicked(fx, ry - 3, sw + 300, sh)) {
+#ifdef U64_NODIRECT
+            u64_dir_want = !u64_dir_want; u64_direct = 0; u64_ult_only = u64_dir_want; u64_dir_overload = 0; u64_save();
+            snprintf(toast_txt, sizeof toast_txt, u64_dir_want ? "Disco mode on: LEDs via the UltiSIDs" : "Disco mode off"); toast_t = 2.5f;
+#else
             u64_dir_want = !u64_dir_want; u64_direct = u64_dir_want; u64_ult_only = 0; u64_dir_overload = 0; u64_save();
+            snprintf(toast_txt, sizeof toast_txt, u64_dir_want ? "Disco mode on: real chips, LEDs blink" : "Disco mode off"); toast_t = 2.5f;
+#endif
             if (u64_started_ok()) { u64_dir_setup(); if (cur >= 0) play_index(cur, cur_song); }       /* the tune starts again in the new way */
         }
     }

@@ -19,6 +19,9 @@ typedef SOCKET u64_fd;
 static void u64_net_init(void) { static int done; if (!done) { WSADATA w; WSAStartup(MAKEWORD(2, 2), &w); done = 1; } }
 #elif !defined(__EMSCRIPTEN__) && !(defined(__APPLE__) && TARGET_OS_TV)
 #define U64_OK 1
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+#define U64_NODIRECT 1                  /* iOS (Wi-Fi): no direct writes, always the machine's own player (Disco mode = the UltiSIDs only) */
+#endif
 #include <sys/socket.h>
 #include <netinet/tcp.h>
 #include <sys/ioctl.h>
@@ -526,6 +529,9 @@ static void u64_save_host(void) {                                               
     fprintf(f, "%s\nlead=%d\nxfade=%d\nresidfilter=%d\ndirect=%d\n", u64_host, u64_lead_ms, g_xfade, g_resid_filter, u64_dir_want); fclose(f);
 }
 static void u64_dir_setup(void) {                      /* direct mode: ring, sender thread and the tap into the engine (once) */
+#ifdef U64_NODIRECT
+    return;
+#endif
     if (!u64_dir_want || u64_evmx) return;
     u64_evmx = SDL_CreateMutex(); u64_evq = (u64_ev *)calloc(U64_EVN, sizeof(u64_ev));
     SDL_Thread *dt = SDL_CreateThread(u64_dma_worker, "c64u-dma", NULL); if (dt) SDL_DetachThread(dt);

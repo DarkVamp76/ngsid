@@ -2505,7 +2505,7 @@ static void draw_ui_portrait(const vis_t *vs, double t, double dt) {
                 if (g_paused) text_right(lx - text_width(lb, 13), hy + 44, 13, VC[2], "PAUSED  \xb7  ");
             }
 #if defined(__APPLE__) && TARGET_OS_IPHONE
-            if (!g_duo) draw_airplay_corner(M + aw - 30, hy + hh - 24, 16);     /* bottom right of the header (the Duo has it in the wide bar) */
+            if (!g_duo) draw_airplay_corner(M + aw - 30 - g_sa_r, hy + hh - 24, 16);     /* bottom right of the header (the Duo has it in the wide bar) */
 #else
             if (getenv("NGSID_TEST_AIRPLAY")) rrect(M + aw - 46, hy + hh - 40, 32, 32, 16, C(0.13f, 0.18f, 0.28f, 0.92f));   /* test hook: a stand-in */
 #endif

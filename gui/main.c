@@ -2219,6 +2219,14 @@ static void draw_sidebar(float x, float y, float w, float h) {
             if (cur >= *sc + vis_rows) *sc = (float)(cur - vis_rows + 1);
             list_follow = 0;
         }
+        if (fav_mode) {                                                      /* the favorites follow the tune that plays (keys, next tune), but only when it changes */
+            static int fav_last = -2;
+            if (fc != fav_last && fc >= 0) {
+                if (fc < *sc) *sc = (float)fc;
+                if (fc >= *sc + vis_rows) *sc = (float)(fc - vis_rows + 1);
+            }
+            fav_last = fc;
+        }
         if (browse && br_follow) {
             if (br_sel < *sc) *sc = (float)br_sel;
             if (br_sel >= *sc + vis_rows) *sc = (float)(br_sel - vis_rows + 1);
@@ -3628,8 +3636,8 @@ static void iter(void) {
 #endif
                 case SDLK_UP: if (browse) browse_move(-1); else change_file(-1); break;
                 case SDLK_DOWN: if (browse) browse_move(1); else change_file(1); break;
-                case SDLK_PAGEUP: if (browse) browse_move(-10); break;
-                case SDLK_PAGEDOWN: if (browse) browse_move(10); break;
+                case SDLK_PAGEUP: if (browse) browse_move(-10); else if (fav_mode) fav_scroll -= 10; else list_scroll -= 10; break;
+                case SDLK_PAGEDOWN: if (browse) browse_move(10); else if (fav_mode) fav_scroll += 10; else list_scroll += 10; break;
                 case SDLK_HOME: if (browse) browse_move(-100000); break;
                 case SDLK_END: if (browse) browse_move(100000); break;
                 case SDLK_RETURN: case SDLK_KP_ENTER: if (browse) browse_activate(br_sel); break;

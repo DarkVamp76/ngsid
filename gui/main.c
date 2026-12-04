@@ -3534,7 +3534,7 @@ static void iter(void) {
             case SDL_MOUSEBUTTONUP: if (e.button.button == SDL_BUTTON_LEFT) { mouse_down = 0; lp_on = 0; } break;
             case SDL_MOUSEWHEEL:
                 if (opt_open) break;
-                if (mx < 16 + 288 + 16) { if (browse) br_scroll -= e.wheel.y * 3; else list_scroll -= e.wheel.y * 3; }
+                if (mx < 16 + 288 + 16) { if (fav_mode) fav_scroll -= e.wheel.y * 3; else if (browse) br_scroll -= e.wheel.y * 3; else list_scroll -= e.wheel.y * 3; }
                 break;
             case SDL_DROPFILE: {
 #if defined(__APPLE__) && TARGET_OS_IPHONE

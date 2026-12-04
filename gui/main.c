@@ -2622,7 +2622,7 @@ static void draw_ui_portrait(const vis_t *vs, double t, double dt) {
             text(lx + (lw - text_width("LIST", 12)) / 2, cy - 8, 12, g_plopen ? VC[2] : TXT, "LIST");
             if (clicked(lx, cy - 16, lw, 32)) { g_plopen = !g_plopen; if (g_plopen) list_follow = 1; click = 0; }
         }
-        float vx = bx + 250, vw = bw - 250 - 22, vyb = cy - 3;
+        float vx = bx + 250, vw = bw - 250 - 22 - (g_sa_r > 0 ? 30.0f : 0.0f), vyb = cy - 3;      /* (the closed Duo: narrower, clear of the rounded corner of the display) */
         rrect(vx, vyb, vw, 6, 3, alpha(FAINT, 0.4f));
         rrect(vx, vyb, 6 + (vw - 6) * g_vol, 6, 3, VC[0]);
         rrect(vx + (vw - 6) * g_vol - 3, vyb - 6, 18, 18, 9, TXT);

@@ -744,7 +744,7 @@ static void play_index(int idx, int song) {
     if (idx < 0 || idx >= npl) return;
     cur = idx;
     list_follow = 1;
-    if (u64_dir_want && !u64_dir_fell) { u64_direct = 1; u64_dir_overload = 0; }       /* every tune tries direct mode first */
+    if (u64_dir_want && !u64_dir_fell) { u64_direct = 1; u64_ult_only = 0; u64_dir_overload = 0; }       /* every tune tries direct mode first */
     if (!pl[idx].path[0] && pl[idx].rel) {          /* entry of a folder link: fetched when it is played */
         char file[512];
         if (hvsc_fetch(pl[idx].rel, file, sizeof file) != 0) { snprintf(g_error, sizeof g_error, "%s: HVSC unreachable", pl[idx].label); return; }
@@ -2022,7 +2022,7 @@ static void draw_options(void) {
         u64_find = 0; snprintf(u64_host, sizeof u64_host, "%s", u64_found); snprintf(opt_buf, sizeof opt_buf, "%s", u64_host);
         opt_edit = 0; u64_save(); u64_stat_start();
     }
-    const float W = 560, H = 504, px = (view_w - W) / 2, py = (view_h - H) / 2;
+    const float W = 560, H = u64_on ? 504 : 460, px = (view_w - W) / 2, py = (view_h - H) / 2;
     if (opt_click && !(opt_cx >= px && opt_cx < px + W && opt_cy >= py && opt_cy < py + H)) { opt_open = 0; opt_edit = 0; SDL_StopTextInput(); opt_click = 0; return; }       /* a click outside closes */
     rect(0, 0, view_w, view_h, alpha(BG0, 0.62f));
     rrect(px - 1, py - 1, W + 2, H + 2, 15, alpha(EDGE, 0.9f)); rrect(px, py, W, H, 14, CARDHI);
@@ -2090,15 +2090,16 @@ static void draw_options(void) {
             if (g_dev) SDL_UnlockAudioDevice(g_dev);
         }
     }
-    ry += 44;
-    {   int xh = hit(fx, ry - 3, sw + 300, sh);
+    if (u64_on) {                                                  /* only while the C64 Ultimate plays */
+        ry += 44;
+        int xh = hit(fx, ry - 3, sw + 300, sh);
         rrect(fx, ry - 3, sw, sh, 14, u64_dir_want ? alpha(OKC, 0.55f) : alpha(xh ? VC[0] : FAINT, 0.30f));
         rrect(fx + (u64_dir_want ? sw - sh + 3 : 3), ry, sh - 6, sh - 6, (sh - 6) / 2, TXT);
-        text(px + 26, ry + 2, 14, DIM, "Direct SID writes");
-        text(fx + sw + 14, ry + 2, 14, u64_dir_want ? OKC : DIM, u64_dir_want ? "the LEDs blink (fast tunes use the player)" : "off: the C64 Ultimate player runs the tune");
+        text(px + 26, ry + 2, 14, DIM, "Disco mode");
+        text(fx + sw + 14, ry + 2, 14, u64_dir_want ? OKC : DIM, u64_dir_want ? "the LEDs blink (real chips; fast tunes on the UltiSIDs)" : "off: the C64 Ultimate player runs the tune");
         if (opt_clicked(fx, ry - 3, sw + 300, sh)) {
-            u64_dir_want = !u64_dir_want; u64_direct = u64_dir_want; u64_dir_overload = 0; u64_save();
-            if (u64_on && u64_started_ok()) { u64_dir_setup(); if (cur >= 0) play_index(cur, cur_song); }       /* the tune starts again in the new way */
+            u64_dir_want = !u64_dir_want; u64_direct = u64_dir_want; u64_ult_only = 0; u64_dir_overload = 0; u64_save();
+            if (u64_started_ok()) { u64_dir_setup(); if (cur >= 0) play_index(cur, cur_song); }       /* the tune starts again in the new way */
         }
     }
     text(px + 26, py + H - 38, 12, FAINT, "Click the field to type the address, Enter keeps it, Esc closes");
@@ -3657,8 +3658,8 @@ static void iter(void) {
         }
         song_end_check();
         if (u64_direct && u64_dir_overload && cur >= 0) {                /* direct mode cannot keep up (sample tune?): this tune goes through the sidplay runner */
-            fprintf(stderr, "direct mode: fallback (%s)\n", u64_dir_why); u64_dir_overload = 0; u64_direct = 0; u64_dir_fell = 1; play_index(cur, cur_song); u64_dir_fell = 0;
-            snprintf(toast_txt, sizeof toast_txt, "C64 Ultimate: tune too fast for direct mode"); toast_t = 3.0f;
+            fprintf(stderr, "direct mode: fallback (%s)\n", u64_dir_why); u64_dir_overload = 0; u64_direct = 0; u64_ult_only = 1; u64_dir_fell = 1; play_index(cur, cur_song); u64_dir_fell = 0;
+            snprintf(toast_txt, sizeof toast_txt, "C64 Ultimate: fast tune, SIDPLAY on the UltiSIDs"); toast_t = 3.0f;
         }
         u64_pause_sync(g_paused);
         u64_volume_sync(g_vol);

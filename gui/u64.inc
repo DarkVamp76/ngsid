@@ -213,6 +213,7 @@ static int u64_restore(void) {
 
 static int u64_direct;                                 /* direct mode (see below) is on */
 static int u64_dir_want, u64_dir_fell;                /* direct mode wanted; this tune fell back to the sidplay runner */
+static int u64_runner_on;                              /* the sidplay runner of the machine plays (it must be reset before direct writes start) */
 static int u64_dir_overload;                           /* direct mode: the machine fell far behind (the tune is too fast for the port) */
 static unsigned u64_dir_addr[3];                       /* direct mode: base address of the registers of each chip on the machine (0 = not played) */
 
@@ -383,7 +384,7 @@ static int u64_worker(void *arg) {
         SDL_LockMutex(u64_io);
         int bad = 0;
         if (stop) {
-            u64_dir_run = 0; u64_dir_fresh = 0; u64_dir_silence();
+            u64_dir_run = 0; u64_dir_fresh = 0; u64_runner_on = 0; u64_dir_silence();
             bad |= u64_http("PUT", "/v1/machine:reset", NULL, 0, NULL, NULL, 0); u64_sent_pause = 0;
             bad |= u64_restore();
             SDL_LockMutex(u64_mx); u64_route[0] = 0; SDL_UnlockMutex(u64_mx);
@@ -394,7 +395,7 @@ static int u64_worker(void *arg) {
                 u64_dir_run = 0;
                 if (u64_route_tune(&j)) bad = 1;
                 else {
-                    if (u64_dir_fresh) { u64_http("PUT", "/v1/machine:reset", NULL, 0, NULL, NULL, 0); u64_dir_fresh = 0; SDL_Delay(2500); }      /* whatever was running goes */
+                    if (u64_dir_fresh || u64_runner_on) { u64_http("PUT", "/v1/machine:reset", NULL, 0, NULL, NULL, 0); u64_dir_fresh = 0; u64_runner_on = 0; SDL_Delay(2500); }      /* whatever was running goes */
                     u64_dir_clk = j.pal ? 985248.0 : 1022727.0;
                     SDL_LockMutex(u64_evmx); u64_ev_r = u64_ev_w = 0; u64_dir_w0_set = 0; SDL_UnlockMutex(u64_evmx);
                     u64_dir_muted = 0; u64_dir_zero = 1; u64_dir_run = 1;
@@ -402,7 +403,7 @@ static int u64_worker(void *arg) {
             }
             else if (u64_dir_run && (u64_dir_silence(), 0)) bad = 1;
             else if (u64_route_tune(&j)) bad = 1;
-            else bad |= u64_http("POST", path, j.buf, j.len, NULL, NULL, 0);
+            else { bad |= u64_http("POST", path, j.buf, j.len, NULL, NULL, 0); if (!bad) u64_runner_on = 1; }
             free(j.buf);
             u64_hold = 0;                                                 /* the machine plays: the engine starts now */
             u64_sent_pause = 0;                                           /* a new tune starts running */
@@ -558,7 +559,7 @@ static void u64_finish(void) {
     SDL_UnlockMutex(u64_io);
 }
 #else
-static int u64_direct, u64_dir_want, u64_dir_fell, u64_dir_overload;      /* no C64 Ultimate support in this build */
+static int u64_direct, u64_dir_want, u64_dir_fell, u64_dir_overload, u64_runner_on;      /* no C64 Ultimate support in this build */
 static void u64_dir_setup(void) {}
 static void u64_play(const uint8_t *buf, size_t len, int song, const psid_info *pi) { (void)buf; (void)len; (void)song; (void)pi; }
 static void u64_pause_sync(int paused) { (void)paused; }

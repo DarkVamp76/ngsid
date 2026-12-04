@@ -201,6 +201,15 @@ static int u64_apply(const char *const addr[UD_N], const char *const vol[UD_N], 
     snprintf(js + n, sizeof js - (size_t)n, "}}");
     return u64_http("POST", "/v1/configs", NULL, 0, js, NULL, 0);
 }
+static int u64_sock_dis;                               /* the sockets are switched off by us (disco mode, SIDPLAY on the UltiSIDs: the LEDs follow RSID tunes only then) */
+static int u64_sockets(int off) {                      /* off: both sockets disabled; else back as they were */
+    if (off == u64_sock_dis) return 0;
+    char js[160]; snprintf(js, sizeof js, "{\"SID Sockets Configuration\":{\"SID Socket 1\":\"%s\",\"SID Socket 2\":\"%s\"}}",
+                           !off && u64_sock_on[0] ? "Enabled" : "Disabled", !off && u64_sock_on[1] ? "Enabled" : "Disabled");
+    int rc = u64_http("POST", "/v1/configs", NULL, 0, js, NULL, 0);
+    if (!rc) { u64_sock_dis = off; SDL_Delay(300); }
+    return rc;
+}
 static int u64_set_master(const char *v) {
     char js[96]; snprintf(js, sizeof js, "{\"Audio Mixer\":{\"Vol Master\":\"%s\"}}", v);
     return u64_http("POST", "/v1/configs", NULL, 0, js, NULL, 0);
@@ -210,6 +219,7 @@ static int u64_restore(void) {
     if (u64_master_touched && !u64_set_master(u64_master_saved)) u64_master_touched = 0;
     const char *a[UD_N], *v[UD_N], *p[UD_N];
     for (int d = 0; d < UD_N; d++) { a[d] = u64_saved[d].addr; v[d] = u64_saved[d].vol; p[d] = u64_saved[d].pan; }
+    if (u64_sockets(0)) return -1;
     int rc = u64_apply(a, v, p);
     if (!rc) { u64_saved_ok = 0; u64_probed = 0; }                                   /* the next switch-on reads the machine again */
     return rc;
@@ -259,6 +269,8 @@ static void u64_route_text(const u64_job *j, const int dev[3]) {
 static int u64_route_tune(const u64_job *j) {                                       /* put the devices in place for this tune */
     if (!u64_probed && u64_probe()) return -1;
     int dev[3]; u64_assign(j, dev);
+    { int allult = 1; for (int i = 0; i < j->n; i++) if (dev[i] >= UD_S1) allult = 0;
+      if (u64_sockets(u64_ult_only && allult && !u64_direct)) return -1; }               /* the sockets off, or back on for this tune */
     const char *addr[UD_N], *vol[UD_N], *pan[UD_N]; char ab[3][16];
     for (int d = 0; d < UD_N; d++) { addr[d] = "Unmapped"; vol[d] = "OFF"; pan[d] = u64_saved[d].pan; }
     for (int i = 0; i < j->n; i++) {

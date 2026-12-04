@@ -2031,7 +2031,7 @@ static void draw_options(void) {
         u64_find = 0; snprintf(u64_host, sizeof u64_host, "%s", u64_found); snprintf(opt_buf, sizeof opt_buf, "%s", u64_host);
         opt_edit = 0; u64_save(); u64_stat_start();
     }
-    const float W = view_w - 24 < 560 ? view_w - 24 : 560, H = u64_on ? 504 : 460, px = (view_w - W) / 2, py = (view_h - H) / 2;
+    const float W = view_w - 24 < 560 ? view_w - 24 : 560, H = 460, px = (view_w - W) / 2, py = (view_h - H) / 2;
     if (opt_click && !(opt_cx >= px && opt_cx < px + W && opt_cy >= py && opt_cy < py + H)) { opt_open = 0; opt_edit = 0; SDL_StopTextInput(); opt_click = 0; return; }       /* a click outside closes */
     rect(0, 0, view_w, view_h, alpha(BG0, 0.62f));
     rrect(px - 1, py - 1, W + 2, H + 2, 15, alpha(EDGE, 0.9f)); rrect(px, py, W, H, 14, CARDHI);
@@ -2086,6 +2086,7 @@ static void draw_options(void) {
         opt_desc(fx + sw + 14, ry + 2, g_xfade ? OKC : DIM, g_xfade ? OPT_T("3 s into next tune", "3 s into the next tune (local sound)") : OPT_T("off", "off: tunes follow each other"), px + W - 20);
         if (opt_clicked(fx, ry - 3, sw + 300, sh)) { g_xfade = !g_xfade; u64_save(); }
     }
+    if (!u64_on) {                                                 /* the filter is the one of this computer's engine: not shown while the C64 Ultimate plays */
     ry += 44;
     {   int xh = hit(fx, ry - 3, sw + 300, sh);
         rrect(fx, ry - 3, sw, sh, 14, g_resid_filter ? alpha(OKC, 0.55f) : alpha(xh ? VC[0] : FAINT, 0.30f));
@@ -2098,6 +2099,7 @@ static void draw_options(void) {
             if (g_tune) engine_apply_filter(g_tune->e);
             if (g_dev) SDL_UnlockAudioDevice(g_dev);
         }
+    }
     }
     if (u64_on) {                                                  /* only while the C64 Ultimate plays */
         ry += 44;

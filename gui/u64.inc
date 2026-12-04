@@ -20,6 +20,11 @@ static void u64_net_init(void) { static int done; if (!done) { WSADATA w; WSASta
 #elif !defined(__EMSCRIPTEN__) && !(defined(__APPLE__) && (TARGET_OS_IPHONE || TARGET_OS_TV))
 #define U64_OK 1
 #include <sys/socket.h>
+#include <netinet/tcp.h>
+#include <sys/ioctl.h>
+#ifdef __linux__
+#include <linux/sockios.h>
+#endif
 #include <netdb.h>
 #include <sys/time.h>
 #include <netinet/in.h>
@@ -57,7 +62,7 @@ static SDL_mutex *u64_mx;                  /* the pending job and u64_route */
 static SDL_mutex *u64_io;                  /* one conversation with the machine at a time */
 static SDL_sem *u64_sem;
 static int u64_started;
-typedef struct { uint8_t *buf; size_t len; int song, n; int model[3]; unsigned addr[3]; } u64_job;
+typedef struct { uint8_t *buf; size_t len; int song, n, pal; int model[3]; unsigned addr[3]; } u64_job;
 static u64_job u64_pend; static int u64_have;                                  /* the pending tune (the latest wins) */
 static int u64_stop, u64_want_pause, u64_sent_pause;
 static char u64_vol_pend[16];                      /* the master volume to send ("" = nothing); the slider of ngSid works on 'Vol Master' of the machine */
@@ -69,11 +74,11 @@ typedef int u64_slen;
 #else
 typedef socklen_t u64_slen;
 #endif
-static u64_fd u64_connect(const char *host, int ms) {
+static u64_fd u64_connect_p(const char *host, const char *port, int ms) {
     u64_net_init();
     struct addrinfo hints, *ai = NULL;
     memset(&hints, 0, sizeof hints); hints.ai_family = AF_INET; hints.ai_socktype = SOCK_STREAM;
-    if (getaddrinfo(host, "80", &hints, &ai) || !ai) return U64_BADFD;
+    if (getaddrinfo(host, port, &hints, &ai) || !ai) return U64_BADFD;
     u64_fd fd = socket(ai->ai_family, ai->ai_socktype, 0);
     if (fd == U64_BADFD) { freeaddrinfo(ai); return U64_BADFD; }
 #ifdef _WIN32
@@ -103,6 +108,8 @@ static u64_fd u64_connect(const char *host, int ms) {
 #endif
     return fd;
 }
+
+static u64_fd u64_connect(const char *host, int ms) { return u64_connect_p(host, "80", ms); }
 
 /* one request to host; with file the body is a multipart upload; json is sent as it is; body (if given) receives the text of the answer. 0 = answered 200 */
 static int u64_http_h(const char *host, int conn_ms, const char *method, const char *path, const uint8_t *file, size_t flen, const char *json, char *body, size_t bcap) {
@@ -194,6 +201,15 @@ static int u64_apply(const char *const addr[UD_N], const char *const vol[UD_N], 
     snprintf(js + n, sizeof js - (size_t)n, "}}");
     return u64_http("POST", "/v1/configs", NULL, 0, js, NULL, 0);
 }
+static int u64_sock_dis;                               /* the sockets are switched off by us (disco mode, SIDPLAY on the UltiSIDs: the LEDs follow RSID tunes only then) */
+static int u64_sockets(int off) {                      /* off: both sockets disabled; else back as they were */
+    if (off == u64_sock_dis) return 0;
+    char js[160]; snprintf(js, sizeof js, "{\"SID Sockets Configuration\":{\"SID Socket 1\":\"%s\",\"SID Socket 2\":\"%s\"}}",
+                           !off && u64_sock_on[0] ? "Enabled" : "Disabled", !off && u64_sock_on[1] ? "Enabled" : "Disabled");
+    int rc = u64_http("POST", "/v1/configs", NULL, 0, js, NULL, 0);
+    if (!rc) { u64_sock_dis = off; SDL_Delay(300); }
+    return rc;
+}
 static int u64_set_master(const char *v) {
     char js[96]; snprintf(js, sizeof js, "{\"Audio Mixer\":{\"Vol Master\":\"%s\"}}", v);
     return u64_http("POST", "/v1/configs", NULL, 0, js, NULL, 0);
@@ -203,15 +219,28 @@ static int u64_restore(void) {
     if (u64_master_touched && !u64_set_master(u64_master_saved)) u64_master_touched = 0;
     const char *a[UD_N], *v[UD_N], *p[UD_N];
     for (int d = 0; d < UD_N; d++) { a[d] = u64_saved[d].addr; v[d] = u64_saved[d].vol; p[d] = u64_saved[d].pan; }
+    if (u64_sockets(0)) return -1;
     int rc = u64_apply(a, v, p);
     if (!rc) { u64_saved_ok = 0; u64_probed = 0; }                                   /* the next switch-on reads the machine again */
     return rc;
 }
 
+static int u64_direct;                                 /* direct mode (see below) is on */
+static int u64_dir_want, u64_dir_fell;                /* direct mode wanted; this tune fell back to the sidplay runner */
+static int u64_runner_on;                              /* the sidplay runner of the machine plays (it must be reset before direct writes start) */
+static const char *u64_dir_why = "";                  /* what made direct mode give up (stderr note) */
+static int u64_dir_max = 1200;                        /* writes a second that make direct mode give up (test: NGSID_DIRECT_MAX) */
+static volatile int u64_dir_flush;                     /* the sender drops its connection (a new tune / a new mode) */
+static int u64_ult_only;                               /* disco mode, fast tune: SIDPLAY plays on the UltiSIDs only (the LEDs of the machine follow them) */
+static int u64_dir_overload;                           /* direct mode: the machine fell far behind (the tune is too fast for the port) */
+static unsigned u64_dir_addr[3];                       /* direct mode: base address of the registers of each chip on the machine (0 = not played) */
+
 /* which device plays which SID of the tune. dev[i] = UD_*, -1 = none. */
 static void u64_assign(const u64_job *j, int dev[3]) {
     int freed[UD_N] = { 1, 1, u64_sock_on[0] && u64_sock_model[0], u64_sock_on[1] && u64_sock_model[1] };   /* a socket is usable if enabled and a chip is in it */
     for (int i = 0; i < 3; i++) dev[i] = -1;
+    int sav[2] = { freed[UD_S1], freed[UD_S1 + 1] };
+    if (u64_ult_only) freed[UD_S1] = freed[UD_S1 + 1] = 0;                          /* disco mode, SIDPLAY: the UltiSIDs only (the LEDs follow them); a third SID takes a socket below */
     for (int i = 0; i < j->n; i++)                                                  /* a socket with the chip the tune asks for */
         if (j->model[i] == 1 || j->model[i] == 2)
             for (int s = 0; s < 2; s++) if (freed[UD_S1 + s] && u64_sock_model[s] == j->model[i]) { dev[i] = UD_S1 + s; freed[UD_S1 + s] = 0; break; }
@@ -219,6 +248,7 @@ static void u64_assign(const u64_job *j, int dev[3]) {
         if (dev[i] >= 0) continue;
         for (int d = UD_U1; d <= UD_U2; d++) if (freed[d]) { dev[i] = d; freed[d] = 0; break; }
     }
+    if (u64_ult_only) { freed[UD_S1] = sav[0]; freed[UD_S1 + 1] = sav[1]; }
     for (int i = 0; i < j->n; i++) {                                                /* a third SID: the socket that fits best (the one with its model, else any) */
         if (dev[i] >= 0) continue;
         for (int s = 0; s < 2 && dev[i] < 0; s++) if (freed[UD_S1 + s] && u64_sock_model[s] == j->model[i]) { dev[i] = UD_S1 + s; freed[UD_S1 + s] = 0; }
@@ -239,6 +269,8 @@ static void u64_route_text(const u64_job *j, const int dev[3]) {
 static int u64_route_tune(const u64_job *j) {                                       /* put the devices in place for this tune */
     if (!u64_probed && u64_probe()) return -1;
     int dev[3]; u64_assign(j, dev);
+    { int allult = 1; for (int i = 0; i < j->n; i++) if (dev[i] >= UD_S1) allult = 0;
+      if (u64_sockets(u64_ult_only && allult && !u64_direct)) return -1; }               /* the sockets off, or back on for this tune */
     const char *addr[UD_N], *vol[UD_N], *pan[UD_N]; char ab[3][16];
     for (int d = 0; d < UD_N; d++) { addr[d] = "Unmapped"; vol[d] = "OFF"; pan[d] = u64_saved[d].pan; }
     for (int i = 0; i < j->n; i++) {
@@ -247,11 +279,130 @@ static int u64_route_tune(const u64_job *j) {                                   
         addr[dev[i]] = ab[i]; vol[dev[i]] = " 0 dB";
         pan[dev[i]] = j->n == 1 ? "Center" : (i == 0 ? "Left 3" : i == 1 ? "Right 3" : "Center");
     }
+    /* The LEDs of the machine (strip, keyboard) follow an UltiSID only, never a socket chip, and only when the music reaches it by writes to the chip (a sidplay runner does not
+     * light them). In the direct mode UltiSID 1 listens at the same address, silent in the mixer, so that the LEDs blink as they do with any program. */
+    if (u64_direct && j->n > 0 && dev[0] >= UD_S1 && !strcmp(addr[UD_U1], "Unmapped")) addr[UD_U1] = addr[dev[0]];
+    for (int i = 0; i < 3; i++) u64_dir_addr[i] = (i < j->n && dev[i] >= 0) ? (i == 0 ? 0xD400u : j->addr[i]) : 0;      /* for the direct mode */
     int rc = u64_apply(addr, vol, pan);
     if (!rc) u64_route_text(j, dev);
     return rc;
 }
 
+
+/* ---- direct mode (prototype, NGSID_DIRECT=1): no sidplay runner. The engine of ngSid runs as it always does; every register write it makes goes, at the time it
+ * happens (a few ms ahead), to the chip of the machine over its socket interface (port 64, DMA write). One command per moment carries the registers that changed
+ * together (25 bytes at most); a register written twice with different values goes into the next command. The machine only has to keep up with 138 commands a second. */
+static volatile int u64_dir_run;                        /* a tune is being played this way */
+static int u64_dir_fresh = 1;                           /* the machine has not been reset by us yet */
+typedef struct { uint64_t cyc; uint8_t chip, reg, val; } u64_ev;
+#define U64_EVN 65536
+static u64_ev *u64_evq; static int u64_ev_r, u64_ev_w;  /* ring of the writes, guarded by u64_evmx */
+static SDL_mutex *u64_evmx;
+static double u64_dir_clk = 985248.0, u64_dir_w0, u64_dir_d = 0.025;     /* PHI1 clock; wall time of cycle 0 (s); how far behind the engine the machine plays (s) */
+static int u64_dir_w0_set; static double u64_dir_win = 0.008;                 /* writes up to this far ahead go in the same command (the machine takes about 7 ms for one) */
+static volatile int u64_dir_muted, u64_dir_reanchor, u64_dir_zero;
+static uint8_t u64_dir_shadow[3][32], u64_dir_sent[3][32];       /* sent: what the machine got last (LED mirror: only changes go out) */
+static double u64_now_s(void) { return (double)SDL_GetPerformanceCounter() / (double)SDL_GetPerformanceFrequency(); }
+static void u64_dir_tap(void *ud, int chip, uint8_t reg, uint8_t val, uint64_t cyc) {
+    (void)ud;
+    if (!u64_dir_run || chip < 0 || chip > 2) return;
+    SDL_LockMutex(u64_evmx);
+    if (!u64_dir_w0_set || u64_dir_reanchor) { u64_dir_w0 = u64_now_s() + u64_dir_d - (double)cyc / u64_dir_clk; u64_dir_w0_set = 1; u64_dir_reanchor = 0; }
+    int nx = (u64_ev_w + 1) % U64_EVN;
+    if (nx != u64_ev_r) { u64_ev e = { cyc, (uint8_t)chip, reg, val }; u64_evq[u64_ev_w] = e; u64_ev_w = nx; }
+    { static double t0; static int n, hot; double tn = u64_now_s();                           /* a tune that stays above ~1200 writes a second for two seconds (timing tricks inside a frame, samples): the 8 ms grouping spoils it */
+      if (tn - t0 > 1.0) { hot = n > u64_dir_max ? hot + 1 : 0; t0 = tn; n = 0; if (hot >= 2) { u64_dir_overload = 1; u64_dir_why = "more than 1200 writes/s for 2 s"; } }
+      n++; }
+    if ((u64_ev_w - u64_ev_r + U64_EVN) % U64_EVN > 4000) { u64_dir_overload = 1; u64_dir_why = "event backlog"; }                  /* the port is stuck or far behind (the worker may sit in a blocked send): too fast for this mode */
+    SDL_UnlockMutex(u64_evmx);
+}
+static int u64_dma_send(u64_fd fd, unsigned addr, const uint8_t *d, int n) {
+    uint8_t cmd[4 + 2 + 32]; cmd[0] = 0x06; cmd[1] = 0xFF; cmd[2] = (uint8_t)(n + 2); cmd[3] = 0; cmd[4] = (uint8_t)addr; cmd[5] = (uint8_t)(addr >> 8);
+    memcpy(cmd + 6, d, (size_t)n);
+    const char *q = (const char *)cmd; size_t r = (size_t)n + 6;
+    while (r) { long s = (long)U64_SEND(fd, q, r); if (s <= 0) return -1; q += s; r -= (size_t)s; }
+    return 0;
+}
+static int u64_dma_worker(void *arg) {
+    (void)arg;
+    u64_fd fd = U64_BADFD; int muted_sent = 0;
+    for (;;) {
+        if (!u64_dir_run) { if (fd != U64_BADFD) { u64_closesock(fd); fd = U64_BADFD; } SDL_Delay(20); continue; }
+        if (fd == U64_BADFD) {
+            fd = u64_connect_p(u64_host, "64", 2000);
+            if (fd == U64_BADFD) { SDL_Delay(500); continue; }
+            int one = 1; setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, (const char *)&one, sizeof one);
+#ifndef _WIN32
+            struct timeval tv = { 0, 300000 }; setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, (const char *)&tv, sizeof tv);       /* a stuck machine must not hang the sender */
+#endif
+        }
+        if (u64_dir_flush) { u64_dir_flush = 0; u64_closesock(fd); fd = U64_BADFD; continue; }
+        if (u64_dir_zero) {                                                   /* a new tune: all registers 0 */
+            u64_dir_zero = 0; memset(u64_dir_shadow, 0, sizeof u64_dir_shadow); memset(u64_dir_sent, 0, sizeof u64_dir_sent); muted_sent = 0;
+            uint8_t z[25]; memset(z, 0, sizeof z);
+            for (int c = 0; c < 3; c++) if (u64_dir_addr[c] && u64_dma_send(fd, u64_dir_addr[c], z, 25)) { u64_closesock(fd); fd = U64_BADFD; break; }
+            continue;
+        }
+        if (u64_dir_muted != muted_sent) {                                    /* pause: volume 0 (resume: back) */
+            muted_sent = u64_dir_muted;
+            for (int c = 0; c < 3; c++) if (u64_dir_addr[c]) { uint8_t v = muted_sent ? (uint8_t)(u64_dir_shadow[c][0x18] & 0xF0) : u64_dir_shadow[c][0x18]; u64_dma_send(fd, u64_dir_addr[c] + 0x18, &v, 1); }
+            continue;
+        }
+        SDL_LockMutex(u64_evmx);
+        int have = u64_ev_r != u64_ev_w; u64_ev first = have ? u64_evq[u64_ev_r] : (u64_ev){ 0, 0, 0, 0 };
+        double w0 = u64_dir_w0; int w0s = u64_dir_w0_set;
+        SDL_UnlockMutex(u64_evmx);
+        double now = u64_now_s();
+        if (!have || !w0s || w0 + (double)first.cyc / u64_dir_clk > now + 0.0015) { SDL_Delay(1); continue; }
+        uint8_t touched[3][32]; memset(touched, 0, sizeof touched);
+        double lag = now - (w0 + (double)first.cyc / u64_dir_clk);                 /* how far behind the machine is */
+        int lagging = lag > 0.020;                                                  /* the port cannot keep up: merge writes (keeps the last value of a register) */
+        if (lag > 0.400) { u64_dir_overload = 1; u64_dir_why = "more than 400 ms behind"; }
+        SDL_LockMutex(u64_evmx);
+        while (u64_ev_r != u64_ev_w) {
+            u64_ev e = u64_evq[u64_ev_r];
+            if (w0 + (double)e.cyc / u64_dir_clk > now + u64_dir_win) break;
+            int ctl = e.reg == 4 || e.reg == 11 || e.reg == 18 || e.reg == 0x18;   /* gates and volume keep their order */
+            if (e.reg < 25 && touched[e.chip][e.reg] && u64_dir_shadow[e.chip][e.reg] != e.val) { if (!lagging || ctl) break; }     /* the same register twice: the next command (or, when late, only the last value) */
+            if (e.reg < 25) { u64_dir_shadow[e.chip][e.reg] = e.val; touched[e.chip][e.reg] = 1; }
+            u64_ev_r = (u64_ev_r + 1) % U64_EVN;
+        }
+        SDL_UnlockMutex(u64_evmx);
+        for (int c = 0; c < 3; c++) {
+            int lo = 99, hi = -1;
+            for (int r = 0; r < 25; r++) if (touched[c][r]) { if (r < lo) lo = r; hi = r; }
+            if (hi < 0 || !u64_dir_addr[c]) continue;
+            uint8_t d[25]; memcpy(d, u64_dir_shadow[c] + lo, (size_t)(hi - lo + 1));
+            if (u64_dir_muted && lo <= 0x18 && hi >= 0x18) d[0x18 - lo] &= 0xF0;
+            if (u64_dma_send(fd, u64_dir_addr[c] + (unsigned)lo, d, hi - lo + 1)) { u64_closesock(fd); fd = U64_BADFD; break; }
+#ifdef SIOCOUTQ
+            { int q = 0; if (!ioctl(fd, SIOCOUTQ, &q) && q > 2048) { u64_dir_overload = 1; u64_dir_why = "the port does not take the commands"; } }      /* the machine does not read: too fast for this mode */
+#endif
+        }
+    }
+    return 0;
+}
+
+/* direct mode, end of play: stops the worker, then writes silence (gates off, all registers 0, volume 0) to every addressed chip on a fresh connection, twice.
+   A reset alone does not always quiet a SID chip that was left with a gate open or the volume up. */
+static void u64_dir_silence(void) {
+    if (!u64_dir_addr[0] && !u64_dir_addr[1] && !u64_dir_addr[2]) return;
+    u64_dir_run = 0; SDL_Delay(60);                                           /* the worker leaves the socket alone from here */
+    u64_fd fd = u64_connect_p(u64_host, "64", 2000);
+    if (fd == U64_BADFD) return;
+    int one = 1; setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, (const char *)&one, sizeof one);
+    uint8_t z[25]; memset(z, 0, sizeof z);
+    for (int pass = 0; pass < 2; pass++)
+        for (int c = 0; c < 3; c++) {
+            if (!u64_dir_addr[c]) continue;
+            uint8_t g = 0;
+            for (int v = 0; v < 3; v++) u64_dma_send(fd, u64_dir_addr[c] + 4u + 7u * (unsigned)v, &g, 1);       /* gates off first */
+            if (u64_dma_send(fd, u64_dir_addr[c], z, 25)) break;
+            SDL_Delay(20);
+        }
+    u64_closesock(fd);
+    u64_dir_addr[0] = u64_dir_addr[1] = u64_dir_addr[2] = 0;
+}
 static int u64_worker(void *arg) {
     (void)arg;
     for (;;) {
@@ -263,19 +414,34 @@ static int u64_worker(void *arg) {
         SDL_LockMutex(u64_io);
         int bad = 0;
         if (stop) {
+            u64_dir_run = 0; u64_dir_fresh = 0; u64_runner_on = 0; u64_dir_silence();
             bad |= u64_http("PUT", "/v1/machine:reset", NULL, 0, NULL, NULL, 0); u64_sent_pause = 0;
             bad |= u64_restore();
             SDL_LockMutex(u64_mx); u64_route[0] = 0; SDL_UnlockMutex(u64_mx);
         }
         if (have) {
             char path[96]; snprintf(path, sizeof path, "/v1/runners:sidplay?songnr=%d", j.song);
-            if (u64_route_tune(&j)) bad = 1;
-            else bad |= u64_http("POST", path, j.buf, j.len, NULL, NULL, 0);
+            if (u64_direct) {
+                u64_dir_run = 0;
+                if (u64_route_tune(&j)) bad = 1;
+                else {
+                    if (u64_dir_fresh || u64_runner_on) { u64_http("PUT", "/v1/machine:reset", NULL, 0, NULL, NULL, 0); u64_dir_fresh = 0; u64_runner_on = 0; SDL_Delay(2500); }      /* whatever was running goes */
+                    u64_dir_clk = j.pal ? 985248.0 : 1022727.0;
+                    SDL_LockMutex(u64_evmx); u64_ev_r = u64_ev_w = 0; u64_dir_w0_set = 0; SDL_UnlockMutex(u64_evmx);
+                    u64_dir_muted = 0; u64_dir_zero = 1; u64_dir_flush = 1; u64_dir_run = 1;
+                }
+            }
+            else if (u64_dir_run && (u64_dir_silence(), 0)) bad = 1;
+            else if (u64_route_tune(&j)) bad = 1;
+            else {
+                bad |= u64_http("POST", path, j.buf, j.len, NULL, NULL, 0); if (!bad) u64_runner_on = 1;
+            }
             free(j.buf);
             u64_hold = 0;                                                 /* the machine plays: the engine starts now */
             u64_sent_pause = 0;                                           /* a new tune starts running */
         }
-        if (!stop && wp != u64_sent_pause) { bad |= u64_http("PUT", wp ? "/v1/machine:pause" : "/v1/machine:resume", NULL, 0, NULL, NULL, 0); if (!bad) u64_sent_pause = wp; }
+        if (!stop && u64_direct && wp != u64_sent_pause) { if (!wp) u64_dir_reanchor = 1; u64_dir_muted = wp; u64_sent_pause = wp; }
+        else if (!stop && wp != u64_sent_pause) { bad |= u64_http("PUT", wp ? "/v1/machine:pause" : "/v1/machine:resume", NULL, 0, NULL, NULL, 0); if (!bad) u64_sent_pause = wp; }
         if (!stop && u64_vol_pend[0]) {
             char v[16]; SDL_LockMutex(u64_mx); snprintf(v, sizeof v, "%s", u64_vol_pend); u64_vol_pend[0] = 0; SDL_UnlockMutex(u64_mx);
             if (!u64_probed && !u64_saved_ok) u64_probe();                           /* the old value first, so that it can be put back */
@@ -357,13 +523,21 @@ static void u64_save_host(void) {                                               
     if (!u64_cfgdir[0]) return;
     char p[1000]; snprintf(p, sizeof p, "%s/c64u.txt", u64_cfgdir);
     FILE *f = fopen(p, "w"); if (!f) return;
-    fprintf(f, "%s\nlead=%d\nxfade=%d\nresidfilter=%d\n", u64_host, u64_lead_ms, g_xfade, g_resid_filter); fclose(f);
+    fprintf(f, "%s\nlead=%d\nxfade=%d\nresidfilter=%d\ndirect=%d\n", u64_host, u64_lead_ms, g_xfade, g_resid_filter, u64_dir_want); fclose(f);
+}
+static void u64_dir_setup(void) {                      /* direct mode: ring, sender thread and the tap into the engine (once) */
+    if (!u64_dir_want || u64_evmx) return;
+    u64_evmx = SDL_CreateMutex(); u64_evq = (u64_ev *)calloc(U64_EVN, sizeof(u64_ev));
+    SDL_Thread *dt = SDL_CreateThread(u64_dma_worker, "c64u-dma", NULL); if (dt) SDL_DetachThread(dt);
+    engine_set_write_tap(u64_dir_tap, NULL);
 }
 static void u64_start_worker(void) {
     if (u64_started) return;
     u64_mx = SDL_CreateMutex(); u64_io = SDL_CreateMutex(); u64_sem = SDL_CreateSemaphore(0);
     SDL_Thread *th = SDL_CreateThread(u64_worker, "c64u", NULL);
     if (th) { SDL_DetachThread(th); u64_started = 1; }
+    u64_dir_setup();
+    { const char *e = getenv("NGSID_DIRECT_MAX"); if (e && *e) u64_dir_max = atoi(e); e = getenv("NGSID_DIRECT_WIN"); if (e && *e) u64_dir_win = atof(e) / 1000.0; }
 }
 /* the tune (the whole SID file) and its subsong go to the machine; a newer one replaces one that has not been sent yet */
 static void u64_play(const uint8_t *buf, size_t len, int song, const psid_info *pi) {
@@ -371,7 +545,7 @@ static void u64_play(const uint8_t *buf, size_t len, int song, const psid_info *
     uint8_t *cp = (uint8_t *)malloc(len); if (!cp) { u64_hold = 0; return; }
     memcpy(cp, buf, len);
     u64_job j; memset(&j, 0, sizeof j);
-    j.buf = cp; j.len = len; j.song = song;
+    j.buf = cp; j.len = len; j.song = song; j.pal = pi->clock != 2;
     j.n = 1 + (pi->sid2 ? 1 : 0) + (pi->sid3 ? 1 : 0);
     int m1 = pi->sid_model, m2 = (pi->flags >> 6) & 3, m3 = (pi->flags >> 8) & 3;
     j.model[0] = m1; j.model[1] = m2 ? m2 : m1; j.model[2] = m3 ? m3 : m1;      /* 0 = same as the first SID; 0 / 3 = any model */
@@ -410,13 +584,16 @@ static void u64_stop_now(void) {
 /* at quit: puts the machine's settings back before the process ends (the worker may be asleep, so this runs here) */
 static void u64_finish(void) {
     if (!u64_on || !u64_started) return;
-    u64_on = 0; u64_vol_seen = -1;
+    u64_on = 0; u64_vol_seen = -1; u64_dir_run = 0;
     SDL_LockMutex(u64_io);
+    u64_dir_silence();
     u64_http("PUT", "/v1/machine:reset", NULL, 0, NULL, NULL, 0);
     u64_restore();
     SDL_UnlockMutex(u64_io);
 }
 #else
+static int u64_direct, u64_dir_want, u64_dir_fell, u64_dir_overload, u64_runner_on, u64_ult_only;      /* no C64 Ultimate support in this build */
+static void u64_dir_setup(void) {}
 static void u64_play(const uint8_t *buf, size_t len, int song, const psid_info *pi) { (void)buf; (void)len; (void)song; (void)pi; }
 static void u64_pause_sync(int paused) { (void)paused; }
 static void u64_volume_sync(float v) { (void)v; }
@@ -457,6 +634,7 @@ static void u64_configure(const char *cfgdir) {
     while (fgets(l, sizeof l, f)) {
         if (!strncmp(l, "xfade=", 6)) g_xfade = atoi(l + 6) != 0;
         else if (!strncmp(l, "residfilter=", 12)) g_resid_filter = atoi(l + 12) != 0;
+        else if (!strncmp(l, "direct=", 7)) u64_direct = u64_dir_want = atoi(l + 7) != 0;
     }
     fclose(f);
 }

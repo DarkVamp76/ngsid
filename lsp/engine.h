@@ -46,6 +46,11 @@ const char *engine_error(const engine *e);
 void engine_set_filter6581(int resid_default);
 void engine_apply_filter(engine *e);
 
+/* Every register write of the machine, for all chips of the engine that renders: chip no. (0..2), register, value, PHI1 cycle since the machine started.
+ * Called from the thread that renders; cb = NULL switches it off. */
+typedef void (*engine_write_cb)(void *user, int chip, uint8_t reg, uint8_t val, uint64_t cycle);
+void engine_set_write_tap(engine_write_cb cb, void *user);
+
 /* Library version string. */
 const char *engine_version(void);
 

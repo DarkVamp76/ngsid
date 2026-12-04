@@ -53,10 +53,16 @@ public:
     double clockHz() const { return m_clk; }
     int sidModel() const { return m_model; }
     static void setResidDefaultFilter(bool on) { s_residDefault = on; }      /* the 6581 filter: ngSid's measured curve (default) or the reSIDfp default */
-    void applyFilter();     /* 6581 or 8580 once the player has set it, else 0 */
+    void applyFilter();
+    /* every register write of the machine (chip no., register, value, PHI1 cycle since the machine started): for the direct mode of the C64 Ultimate output */
+    typedef void (*WriteTap)(void *user, int chip, uint8_t reg, uint8_t val, uint64_t cycle);
+    static void setWriteTap(WriteTap cb, void *user) { s_tap = cb; s_tapUser = user; }
+    void setChipNo(int n) { m_no = n; }     /* 6581 or 8580 once the player has set it, else 0 */
 
 private:
     static bool s_residDefault;
+    static WriteTap s_tap; static void *s_tapUser;
+    int m_no = 0;
     struct Op { uint64_t sample; uint8_t kind; uint8_t reg; uint32_t val; };
     enum { OP_WRITE, OP_DIGI, OP_VMOD, OP_HOLD };
 

@@ -41,7 +41,7 @@ ngsid *NgSidBuilder::synth() const
     return m_locked.empty() ? nullptr : m_locked[0]->synth();
 }
 
-void NgSidBuilder::noteLock(libsidplayfp::NgSid *c) { m_locked.push_back(c); }
+void NgSidBuilder::noteLock(libsidplayfp::NgSid *c) { c->setChipNo((int)m_locked.size()); m_locked.push_back(c); }
 
 void NgSidBuilder::noteUnlock(libsidplayfp::NgSid *c)
 {

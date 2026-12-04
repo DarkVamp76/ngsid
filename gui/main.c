@@ -3773,6 +3773,7 @@ static void iter(void) {
 #if defined(__APPLE__) && TARGET_OS_IPHONE
         /* iOS: the event coordinates know nothing of the safe area: a tap is where the pointer is now (mx, my, already in view units) */
         if (click) { clickx = (int)mx; clicky = (int)my; }
+        if (opt_click) { opt_cx = (int)mx; opt_cy = (int)my; }                  /* the same for the options menu */
         if (rclick) { rclickx = (int)mx; rclicky = (int)my; }
 #else
         if (click) { clickx = (int)(clickx * k); clicky = (int)(clicky * k); }

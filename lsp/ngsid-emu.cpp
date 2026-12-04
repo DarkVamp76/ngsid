@@ -27,6 +27,8 @@ NgSid::NgSid(sidbuilder *builder) : sidemu(builder), m_aud(new reSIDfpEmu(builde
 }
 
 bool NgSid::s_residDefault = false;
+NgSid::WriteTap NgSid::s_tap = nullptr;
+void *NgSid::s_tapUser = nullptr;
 
 /* The 6581 filter. Measured against the 6581 of a C64 Ultimate (tools/filter_lab: a recording of the real chip, the same sweep through reSIDfp): curve 0.24 / range 0.52
  * follow it within 3 dB, the reSIDfp default (0.5 / 0.5, as sidplayfp) is 8 dB off, its cutoff is far too high. One chip, so the SETUP can switch to the default. */
@@ -183,6 +185,7 @@ void NgSid::write(uint_least8_t addr, uint8_t data)
     visClock();
     checkBurstEnd(t);
     const uint64_t at = sampleOf(t);
+    if (s_tap && addr < 0x19) s_tap(s_tapUser, m_no, (uint8_t)addr, data, (uint64_t)t);
 
     if (addr == 0x18)
     {

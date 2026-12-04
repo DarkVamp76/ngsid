@@ -1739,6 +1739,7 @@ static void draw_digi(float x, float y, float w, float h, const vis_t *vs) {
 }
 
 static int g_portrait, g_plopen;      /* portrait (phones): stacked layout, playlist/browser as overlay */
+static float g_sa_r;                  /* iPhone Duo closed: width (view units) of the status column on the right; displays may lie under it, buttons keep clear of it */
 static int g_orb;                       /* 0 = voice cards, 1 = orb, 2 = notes, 3 = info (key V / switch in the filter strip) */
 static float orb_bs[NBANDS];
 
@@ -2159,7 +2160,7 @@ static void draw_sidebar(float x, float y, float w, float h) {
         else if (sb_click(t3 - 10, y + 6, tw3 + 20, 30)) { browse = 0; fav_mode = 1; click = 0; }
         }
         if (g_portrait && !g_duo) {       /* second way out of the overlay: close button (the Duo list stays open) */
-            float bx = x + w - 42, by2 = y + 6;
+            float bx = x + w - 42 - g_sa_r, by2 = y + 6;          /* (the closed Duo: left of the status column) */
             int hv = hit(bx, by2, 34, 30);
             rrect(bx, by2, 34, 30, 8, alpha(FAINT, hv ? 0.30f : 0.16f));
             text(bx + 11, by2 + 7, 14, TXT, "X");
@@ -2503,7 +2504,7 @@ static void draw_ui_portrait(const vis_t *vs, double t, double dt) {
                 if (g_paused) text_right(lx - text_width(lb, 13), hy + 44, 13, VC[2], "PAUSED  \xb7  ");
             }
 #if defined(__APPLE__) && TARGET_OS_IPHONE
-            if (!g_duo) draw_airplay_corner(M + aw - 30, hy + hh - 24, 16);     /* bottom right of the header (the Duo has it in the wide bar) */
+            if (!g_duo) draw_airplay_corner(M + aw - 30 - g_sa_r, hy + hh - 24, 16);     /* bottom right of the header (the Duo has it in the wide bar) */
 #else
             if (getenv("NGSID_TEST_AIRPLAY")) rrect(M + aw - 46, hy + hh - 40, 32, 32, 16, C(0.13f, 0.18f, 0.28f, 0.92f));   /* test hook: a stand-in */
 #endif
@@ -2621,7 +2622,7 @@ static void draw_ui_portrait(const vis_t *vs, double t, double dt) {
             text(lx + (lw - text_width("LIST", 12)) / 2, cy - 8, 12, g_plopen ? VC[2] : TXT, "LIST");
             if (clicked(lx, cy - 16, lw, 32)) { g_plopen = !g_plopen; if (g_plopen) list_follow = 1; click = 0; }
         }
-        float vx = bx + 250, vw = bw - 250 - 22, vyb = cy - 3;
+        float vx = bx + 250, vw = bw - 250 - 22 - (g_sa_r > 0 ? 30.0f : 0.0f), vyb = cy - 3;      /* (the closed Duo: narrower, clear of the rounded corner of the display) */
         rrect(vx, vyb, vw, 6, 3, alpha(FAINT, 0.4f));
         rrect(vx, vyb, 6 + (vw - 6) * g_vol, 6, 3, VC[0]);
         rrect(vx + (vw - 6) * g_vol - 3, vyb - 6, 18, 18, 9, TXT);
@@ -3683,6 +3684,7 @@ static void iter(void) {
         SDL_GetWindowSize(win, &ww, &wh);
         gfx_drawable_size(win, &dw, &dh);
         int fdw = dw, fdh = dh, vpx = 0, vpy = 0;           /* the whole framebuffer; dw/dh become the part the UI is laid out in */
+        int dc_r = 0, dc_b = 0;                              /* iPhone Duo closed: the right inset (status column) and the part of the bottom inset the layout may use */
 #if defined(__APPLE__) && TARGET_OS_IPHONE
 #if TARGET_OS_TV
         g_duo = ww > wh;                                                  /* Apple TV: always the two pages (browser left, player right, 16:9) */
@@ -3704,6 +3706,7 @@ static void iter(void) {
                 tv_inset_px[0] = l; tv_inset_px[1] = t; tv_inset_px[2] = r; tv_inset_px[3] = b;      /* the picture (background) keeps the whole screen, only the cards keep this distance */
 #else
                 if (l + r < fdw / 3 && t + b < fdh / 3) { vpx = l; vpy = b; dw = fdw - l - r; dh = fdh - t - b; }      /* GL counts from below: the bottom inset is the y offset */
+                if (dw > 0 && r - l > (int)(40 * kx) && b > 0) { dc_r = r; dc_b = b - (int)(0.2f * (float)b); }       /* a side status column (the closed Duo): the layout is made for the rest, then widened over it */
 #endif
             }
         }
@@ -3724,6 +3727,10 @@ static void iter(void) {
             if ((float)dh / 860.0f < view_scale) view_scale = (float)dh / 860.0f;
             if (view_scale < 0.5f) view_scale = 0.5f;
         }
+#if defined(__APPLE__) && TARGET_OS_IPHONE && !TARGET_OS_TV
+        g_sa_r = 0;
+        if (dc_r > 0 && g_portrait && !g_duo) { dw += dc_r; dh += dc_b; vpy -= dc_b; g_sa_r = (float)dc_r / view_scale; }       /* the closed Duo: the scale stays as it is, the picture runs over the status column (clock, Wi-Fi lie over it) and down to the home bar */
+#endif
         view_w = (float)dw / view_scale;
         view_h = (float)dh / view_scale;
 #if defined(__APPLE__) && TARGET_OS_TV

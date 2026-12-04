@@ -3777,6 +3777,7 @@ static void iter(void) {
         if (rclick) { rclickx = (int)mx; rclicky = (int)my; }
 #else
         if (click) { clickx = (int)(clickx * k); clicky = (int)(clicky * k); }
+        if (opt_click) { opt_cx = (int)(opt_cx * k); opt_cy = (int)(opt_cy * k); }
         if (rclick) { rclickx = (int)(rclickx * k); rclicky = (int)(rclicky * k); }
         if (opt_click) { opt_cx = (int)(opt_cx * k); opt_cy = (int)(opt_cy * k); }      /* the options menu: the same view units as the other clicks */
 #endif

@@ -2079,6 +2079,7 @@ static void draw_options(void) {
     text(px + 26, ry - 14, 12, DIM, "PLAYBACK");
     rect(px + 26, ry + 4, W - 52, 1, alpha(EDGE, 0.5f));
     ry += 22;
+    if (!u64_on) {                                                 /* crossfade and filter belong to this computer's engine: not shown while the C64 Ultimate plays */
     {   int xh = hit(fx, ry - 3, sw + 300, sh);
         rrect(fx, ry - 3, sw, sh, 14, g_xfade ? alpha(OKC, 0.55f) : alpha(xh ? VC[0] : FAINT, 0.30f));
         rrect(fx + (g_xfade ? sw - sh + 3 : 3), ry, sh - 6, sh - 6, (sh - 6) / 2, TXT);
@@ -2086,7 +2087,6 @@ static void draw_options(void) {
         opt_desc(fx + sw + 14, ry + 2, g_xfade ? OKC : DIM, g_xfade ? OPT_T("3 s into next tune", "3 s into the next tune (local sound)") : OPT_T("off", "off: tunes follow each other"), px + W - 20);
         if (opt_clicked(fx, ry - 3, sw + 300, sh)) { g_xfade = !g_xfade; u64_save(); }
     }
-    if (!u64_on) {                                                 /* the filter is the one of this computer's engine: not shown while the C64 Ultimate plays */
     ry += 44;
     {   int xh = hit(fx, ry - 3, sw + 300, sh);
         rrect(fx, ry - 3, sw, sh, 14, g_resid_filter ? alpha(OKC, 0.55f) : alpha(xh ? VC[0] : FAINT, 0.30f));
@@ -2102,7 +2102,6 @@ static void draw_options(void) {
     }
     }
     if (u64_on) {                                                  /* only while the C64 Ultimate plays */
-        ry += 44;
         int xh = hit(fx, ry - 3, sw + 300, sh);
         rrect(fx, ry - 3, sw, sh, 14, u64_dir_want ? alpha(OKC, 0.55f) : alpha(xh ? VC[0] : FAINT, 0.30f));
         rrect(fx + (u64_dir_want ? sw - sh + 3 : 3), ry, sh - 6, sh - 6, (sh - 6) / 2, TXT);

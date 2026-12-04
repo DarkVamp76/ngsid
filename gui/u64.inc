@@ -214,6 +214,7 @@ static int u64_restore(void) {
 static int u64_direct;                                 /* direct mode (see below) is on */
 static int u64_dir_want, u64_dir_fell;                /* direct mode wanted; this tune fell back to the sidplay runner */
 static int u64_runner_on;                              /* the sidplay runner of the machine plays (it must be reset before direct writes start) */
+static const char *u64_dir_why = "";                  /* what made direct mode give up (stderr note) */
 static int u64_dir_overload;                           /* direct mode: the machine fell far behind (the tune is too fast for the port) */
 static unsigned u64_dir_addr[3];                       /* direct mode: base address of the registers of each chip on the machine (0 = not played) */
 
@@ -287,10 +288,10 @@ static void u64_dir_tap(void *ud, int chip, uint8_t reg, uint8_t val, uint64_t c
     if (!u64_dir_w0_set || u64_dir_reanchor) { u64_dir_w0 = u64_now_s() + u64_dir_d - (double)cyc / u64_dir_clk; u64_dir_w0_set = 1; u64_dir_reanchor = 0; }
     int nx = (u64_ev_w + 1) % U64_EVN;
     if (nx != u64_ev_r) { u64_ev e = { cyc, (uint8_t)chip, reg, val }; u64_evq[u64_ev_w] = e; u64_ev_w = nx; }
-    { static double t0; static int n; double tn = u64_now_s();                                 /* more than ~900 writes a second: timing tricks inside a frame, samples; the 8 ms grouping spoils them */
-      if (tn - t0 > 1.0) { t0 = tn; n = 0; }
-      if (++n > 900) u64_dir_overload = 1; }
-    if ((u64_ev_w - u64_ev_r + U64_EVN) % U64_EVN > 800) u64_dir_overload = 1;                  /* the port is stuck or far behind (the worker may sit in a blocked send): too fast for this mode */
+    { static double t0; static int n, hot; double tn = u64_now_s();                           /* a tune that stays above ~1200 writes a second for two seconds (timing tricks inside a frame, samples): the 8 ms grouping spoils it */
+      if (tn - t0 > 1.0) { hot = n > 1200 ? hot + 1 : 0; t0 = tn; n = 0; if (hot >= 2) { u64_dir_overload = 1; u64_dir_why = "more than 1200 writes/s for 2 s"; } }
+      n++; }
+    if ((u64_ev_w - u64_ev_r + U64_EVN) % U64_EVN > 4000) { u64_dir_overload = 1; u64_dir_why = "event backlog"; }                  /* the port is stuck or far behind (the worker may sit in a blocked send): too fast for this mode */
     SDL_UnlockMutex(u64_evmx);
 }
 static int u64_dma_send(u64_fd fd, unsigned addr, const uint8_t *d, int n) {
@@ -330,7 +331,7 @@ static int u64_dma_worker(void *arg) {
         uint8_t touched[3][32]; memset(touched, 0, sizeof touched);
         double lag = now - (w0 + (double)first.cyc / u64_dir_clk);                 /* how far behind the machine is */
         int lagging = lag > 0.020;                                                  /* the port cannot keep up: merge writes (keeps the last value of a register) */
-        if (lag > 0.250) u64_dir_overload = 1;
+        if (lag > 0.400) { u64_dir_overload = 1; u64_dir_why = "more than 400 ms behind"; }
         SDL_LockMutex(u64_evmx);
         while (u64_ev_r != u64_ev_w) {
             u64_ev e = u64_evq[u64_ev_r];

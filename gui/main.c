@@ -3657,7 +3657,7 @@ static void iter(void) {
         }
         song_end_check();
         if (u64_direct && u64_dir_overload && cur >= 0) {                /* direct mode cannot keep up (sample tune?): this tune goes through the sidplay runner */
-            u64_dir_overload = 0; u64_direct = 0; u64_dir_fell = 1; play_index(cur, cur_song); u64_dir_fell = 0;
+            fprintf(stderr, "direct mode: fallback (%s)\n", u64_dir_why); u64_dir_overload = 0; u64_direct = 0; u64_dir_fell = 1; play_index(cur, cur_song); u64_dir_fell = 0;
             snprintf(toast_txt, sizeof toast_txt, "C64 Ultimate: tune too fast for direct mode"); toast_t = 3.0f;
         }
         u64_pause_sync(g_paused);

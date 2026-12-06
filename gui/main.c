@@ -339,6 +339,7 @@ static tune_t *g_xf_old;    /* the tune that is fading out (its engine still ren
 static int g_xf_left, g_xf_total;        /* frames of the fade still to go / in all */
 static Uint32 g_xf_want_until;           /* the end check asked for a fade: the next tune_load before this tick takes it */
 static vis_t g_vis;
+static Uint64 g_cb_time;                   /* the time the last audio callback began (the scopes slide with the time between the callbacks) */
 /* the last seconds of g_vis, one entry per rendered block (with the peak of that block): the picture shows the state that is heard now. AirPlay buffers about
  * two seconds, so the voices, notes, spectrum and levels are taken from that long ago (only where the output reports a latency: iOS) */
 #define VIS_HIST 192                       /* blocks of NGSID_BLOCK frames: 4.4 s at 44.1 kHz */
@@ -349,6 +350,7 @@ static char g_error[160];
 
 static void audio_cb(void *ud, Uint8 *stream, int len) {
     (void)ud;
+    g_cb_time = SDL_GetPerformanceCounter();
     static int16_t stage[NGSID_BLOCK * 2];
     static int pos = NGSID_BLOCK, have = NGSID_BLOCK;
     static double dc[2] = { 0, 0 };
@@ -3884,7 +3886,16 @@ static void iter(void) {
         snap = g_vis;
         if (g_hist && g_hist_n > 0 && out_lat > 30) {                    /* the state of the block that is heard now */
             static uint64_t shown;
-            uint64_t back = (uint64_t)(out_lat * (float)g_rate / 1000.0f), target = g_vis.frames > back ? g_vis.frames - back : 0;
+            uint64_t back = (uint64_t)(out_lat * (float)g_rate / 1000.0f), fe = g_vis.frames;
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+            {   /* a callback renders a whole buffer at once (4096 frames: the newest frame jumps 11 times a second); what is at the speaker is the start of the buffer
+                 * before it and moves on with the time until the next callback */
+                double el = (double)(SDL_GetPerformanceCounter() - g_cb_time) / (double)SDL_GetPerformanceFrequency() * (double)g_rate;
+                if (el < 0) el = 0; if (el > AUDIO_SAMPLES) el = AUDIO_SAMPLES;
+                fe = fe > (uint64_t)AUDIO_SAMPLES ? fe - (uint64_t)AUDIO_SAMPLES + (uint64_t)el : fe;
+            }
+#endif
+            uint64_t target = fe > back ? fe - back : 0;
             int pick = -1, oldest = (g_hist_head - g_hist_n + VIS_HIST) % VIS_HIST;
             for (int k = 0; k < g_hist_n; k++) { int ix = (g_hist_head - 1 - k + VIS_HIST) % VIS_HIST; if (g_hist[ix].frames <= target) { pick = ix; break; } }
             if (pick < 0) pick = oldest;

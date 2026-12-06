@@ -3203,7 +3203,7 @@ static void c64_frame_dump(int mi, int i, int n, int dw, int dh, const char *dir
 #ifdef __EMSCRIPTEN__
 #define AUDIO_SAMPLES 2048
 #elif defined(__APPLE__) && TARGET_OS_IPHONE
-#define AUDIO_SAMPLES 2048                         /* iOS: AirPlay and Bluetooth need larger buffers than the desktop's 1024 */
+#define AUDIO_SAMPLES 4096                         /* iOS: AirPlay and Bluetooth need larger buffers than the desktop's 1024; with the screen locked the built-in speaker stuttered at 2048 (ngPlayer uses 4096 too) */
 #else
 #define AUDIO_SAMPLES 1024
 #endif

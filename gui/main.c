@@ -2082,7 +2082,7 @@ static void draw_options(void) {
     rrect(fx, sy, sw, sh, 14, on ? alpha(OKC, 0.55f) : alpha(sho && sd ? VC[0] : FAINT, 0.30f));
     rrect(fx + (on ? sw - sh + 3 : 3), sy + 3, sh - 6, sh - 6, (sh - 6) / 2, sd ? TXT : FAINT);
     opt_desc(fx + sw + 14, ry + 2, on ? OKC : DIM, on ? OPT_T("C64 Ultimate", "Sound from the C64 Ultimate") : OPT_T("This device", "Sound from this computer"), px + W - 20);
-    if (opt_clicked(fx, sy, sw + 220, sh) && sd) u64_toggle();
+    if (opt_clicked(fx, sy, sw + 220, sh) && sd) { u64_toggle(); opt_click = 0; }       /* the click is used up: the rows below change with the output and sit under the same spot */
     ry += 52;
     text(px + 26, ry - 14, 12, DIM, "PLAYBACK");
     rect(px + 26, ry + 4, W - 52, 1, alpha(EDGE, 0.5f));

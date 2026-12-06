@@ -70,6 +70,7 @@ int ios_is_testflight(void);                                                   /
 int ios_app_active(void);                                                        /* ios_glue.m: the app is in the foreground */
 void ios_media_set_cover(const unsigned char *px, int w, int h);                 /* the cover for the lock screen: RGBA, opaque, top row first; NULL = none */
 int ios_carplay_connected(void);                                                  /* ios_glue.m: a CarPlay screen is connected */
+void ios_media_set_cover_icon(const char *name);                                  /* ios_glue.m: the SID icon ("6581" / "8580") that the next ios_media_set_cover draws at the lower right */
 int ios_media_set_cover_info(int model, const char *title, const char *rows);     /* ios_glue.m: the CarPlay cover: the C64 of the model (0 = 6581, 1 = 8580) turning in 24 pictures on top, the title and the rows "LABEL<TAB>value" below; 0 = no pictures (the caller sets the flat cover) */
 int ios_media_take_rel(char *buf, int cap);                                       /* ios_glue.m: the HVSC path a CarPlay tap wants to play (command 7); 1 = there is one */
 void ios_media_fav(int on);                                                       /* ios_glue.m: the playing tune is a favorite (the star button of CarPlay) */
@@ -3322,11 +3323,12 @@ static void cover_text(unsigned char *buf, float x, float y, float size, const u
         x += g->adv * sc;
     }
 }
-static void ios_cover_set(int idx) {
+static void ios_cover_set(int idx, const char *title, const char *by) {
     static unsigned char buf[COVER_PX * COVER_PX * 4];
     const unsigned char *src = idx ? c64_8580_rgba : c64_6581_rgba;
     int sw = idx ? C64_8580_W : C64_6581_W, sh = idx ? 111 : C64_6581_H;           /* the 8580 picture has a pale blue reflection below the case (from row 111): cut off */
-    float k = (float)COVER_PX * 0.86f / (float)sw, dw = sw * k, dh = sh * k, x0 = (COVER_PX - dw) / 2, y0 = (float)COVER_PX * 0.40f - dh / 2;      /* a little above the middle: the chip name goes below */
+    const float S = (float)COVER_PX / 600.0f;      /* the layout is made for 600 x 600 */
+    float k = (float)COVER_PX * 0.84f / (float)sw, dw = sw * k, dh = sh * k, x0 = (COVER_PX - dw) / 2, y0 = 190.0f * S - dh / 2;      /* the C64 on top; below it the text on the left and the chip picture on the right */
     for (int y = 0; y < COVER_PX; y++) {
         float t = (float)y / (float)COVER_PX;
         float bg[3] = { 12 + 10 * t, 16 + 12 * t, 30 + 18 * t };                          /* a soft dark gradient, like the app background */
@@ -3352,11 +3354,26 @@ static void ios_cover_set(int idx) {
             o[3] = 255;
         }
     }
-    {   const char *chip = idx ? "MOS 8580" : "MOS 6581";
-        static const unsigned char col_txt[3] = { 200, 212, 240 };
-        const float size = 58;
-        cover_text(buf, ((float)COVER_PX - text_width(chip, size)) / 2, y0 + dh + 30, size, col_txt, chip);
+    {   static const unsigned char col_txt[3] = { 220, 228, 248 }, col_dim[3] = { 140, 152, 180 }, col_acc[3] = { 102, 166, 255 };
+        const float fs = 40 * S, maxw = 322 * S, tx0 = 34 * S;
+        char tl[3][160] = { "", "", "" }; int nl = 0;
+        const char *p = title ? title : "";
+        while (*p && nl < 3) {                                                          /* the title wrapped at maxw: words, at most 3 lines, the last one cut */
+            while (*p == ' ') p++;
+            if (!*p) break;
+            char cl[160] = ""; int n = 0, lastsp = -1, len = (int)strlen(p);
+            for (int q = 1; q <= len && q < 159; q++) { memcpy(cl, p, (size_t)q); cl[q] = 0; if (text_width(cl, fs) > maxw) break; n = q; if (p[q] == ' ' || p[q] == 0) lastsp = q; }
+            if (n == 0) n = 1;
+            int cut = (n == len) ? n : (lastsp > 0 ? lastsp : n);
+            memcpy(tl[nl], p, (size_t)cut); tl[nl][cut] = 0; p += cut; nl++;
+        }
+        if (*p) { while (*p == ' ') p++; if (*p) { char tmp[200]; snprintf(tmp, sizeof tmp, "%s%s", tl[nl - 1], p); snprintf(tl[nl - 1], sizeof tl[0], "%s", tmp); fit_text(tl[nl - 1], maxw, fs); } }
+        for (int q = 0; q < nl; q++) cover_text(buf, tx0, (346.0f + 48.0f * (float)q) * S, fs, col_txt, tl[q]);
+        if (by && by[0] && by[0] != '-') { char b[96]; snprintf(b, sizeof b, "%s", by); fit_text(b, maxw, 28 * S); cover_text(buf, tx0, (346.0f + 48.0f * (float)nl + 6) * S, 28 * S, col_dim, b); }
+        for (int y = (int)(530 * S); y < (int)(534 * S); y++) for (int x = (int)tx0; x < (int)(tx0 + 90 * S); x++) { unsigned char *o = buf + ((size_t)y * COVER_PX + x) * 4; o[0] = col_acc[0]; o[1] = col_acc[1]; o[2] = col_acc[2]; }
+        cover_text(buf, tx0, 544 * S, 26 * S, col_acc, "ngSid");
     }
+    ios_media_set_cover_icon(idx ? "8580" : "6581");
     ios_media_set_cover(buf, COVER_PX, COVER_PX);
 }
 /* the first tune after a start in the background: the first entry of the playlist, the last favorite, or the start tune */
@@ -3393,14 +3410,19 @@ static void cp_info_rows(char *title, size_t tcap, char *rows, size_t rcap) {
 static void ios_media_sync(void) {
     audio_watch();
     if (g_launch_bg && ios_app_active()) { g_launch_bg = 0; ios_start_idle(); }        /* the user opened the app: now it may start */
-    {   static int cover_idx = -1, was_cp; static char sig[1500];
-        int idx = g_tune && g_tune->model[0] == 8580 ? 1 : 0, cp = ios_carplay_connected();
+    {   static int was_cp; static char sig[1500], sig2[400];
+        int idx = g_tune && g_tune->model[0] == 8580 ? 1 : 0, cp = ios_carplay_connected() || getenv("NGSID_TEST_COVERCARD") != NULL;      /* test hook: the CarPlay covers also without CarPlay */
         if (cp) {        /* CarPlay: the turning C64 with the information of the Info view (set again when the tune, the song or the favorite changes) */
             char title[160], rows[1100], now[1500];
             cp_info_rows(title, sizeof title, rows, sizeof rows);
             snprintf(now, sizeof now, "%d|%s|%s", idx, title, rows);
-            if (g_tune && (!was_cp || strcmp(now, sig))) { snprintf(sig, sizeof sig, "%s", now); if (!ios_media_set_cover_info(idx, title, rows)) ios_cover_set(idx); }
-        } else if (g_tune && (idx != cover_idx || was_cp)) { cover_idx = idx; ios_cover_set(idx); }
+            if (g_tune && (!was_cp || strcmp(now, sig))) { snprintf(sig, sizeof sig, "%s", now); if (!ios_media_set_cover_info(idx, title, rows)) ios_cover_set(idx, title, g_tune->info.author); }
+        } else if (g_tune) {          /* the cover that stands still: the C64 of the chip, the title and the author, the chip icon (set again when the tune changes) */
+            char title[160], rows[1100], now[400];
+            cp_info_rows(title, sizeof title, rows, sizeof rows);
+            snprintf(now, sizeof now, "%d|%s|%s", idx, title, g_tune->info.author);
+            if (was_cp || strcmp(now, sig2)) { snprintf(sig2, sizeof sig2, "%s", now); ios_cover_set(idx, title, g_tune->info.author); }
+        }
         was_cp = cp;
     }
     ios_media_fav(fav_cur() >= 0);

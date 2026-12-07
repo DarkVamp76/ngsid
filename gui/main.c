@@ -2509,10 +2509,10 @@ static void draw_ui_portrait(const vis_t *vs, double t, double dt) {
             float l = M + 16 + lw + 10, r = M + aw - 16 - rpad - rw - 10;
             if (r - l >= bb) {
                 float ccx = (l + r) / 2, ccy = hy + hh / 2;
-                int hv = c64_hit(mx, my, ccx, ccy, cw, ch, ang);
+                int hv = c64_hit(mx, my, ccx, ccy, cw * C64_HDR_SCALE, ch * C64_HDR_SCALE, ang);
                 float grow = hv ? 1.08f : 1.0f;
                 if (!c64d_header(ci, ccx, ccy, cw * grow * 1.5f, ch * grow * 1.5f, (float)dt)) draw_c64(ci, ccx, ccy, cw * grow, ch * grow, ang, 1.0f);
-                if (click && c64_hit((float)clickx, (float)clicky, ccx, ccy, cw, ch, ang)) { c64_click(); click = 0; }
+                if (click && c64_hit((float)clickx, (float)clicky, ccx, ccy, cw * C64_HDR_SCALE, ch * C64_HDR_SCALE, ang)) { c64_click(); click = 0; }
             }
         }
         text(M + 16, hy + 10, tsize, TXT, title);
@@ -2929,10 +2929,10 @@ static void draw_ui(const vis_t *vs, double t, double dt) {
             float ccx = (ax + 22 + tw + (nch ? chipL : ax + aw - 22 - 150)) / 2, ccy = hy + hh / 2 - 1;   /* in the middle of the room between them */
             if (ccx > rgt) ccx = rgt;
             if (ccx < lft) ccx = lft;
-            int hv = c64_hit(mx, my, ccx, ccy, c64w, c64h, c64ang);
+            int hv = c64_hit(mx, my, ccx, ccy, c64w * C64_HDR_SCALE, c64h * C64_HDR_SCALE, c64ang);
             float grow = hv ? 1.08f : 1.0f;
             if (!c64d_header(c64i, ccx, ccy, c64w * grow * 1.5f, c64h * grow * 1.5f, (float)dt)) draw_c64(c64i, ccx, ccy, c64w * grow, c64h * grow, c64ang, 1.0f);      /* the 3D one turns all the way round */
-            if (click && c64_hit((float)clickx, (float)clicky, ccx, ccy, c64w, c64h, c64ang)) { c64_click(); click = 0; }
+            if (click && c64_hit((float)clickx, (float)clicky, ccx, ccy, c64w * C64_HDR_SCALE, c64h * C64_HDR_SCALE, c64ang)) { c64_click(); click = 0; }
         }
         text(ax + 22, hy + 14, tsize, TXT, title);
         if (tbadge) {                                         /* "we play on the real one": a green badge right behind the title, its dot breathes */
@@ -3916,6 +3916,7 @@ static void iter(void) {
         gfx_set_params(view_w, view_h, view_scale);
         gfx_set_texture(fonttex);
         draw_ui(&snap, (double)(now - t0) / freq, dt);
+        c64d_header_flush();                                           /* the header C64 on top of everything (it may reach over the border of the card) */
 #if defined(__APPLE__) && TARGET_OS_TV
         tv_ctx_draw(view_w, view_h);
 #endif

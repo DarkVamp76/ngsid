@@ -108,23 +108,36 @@ static void c64d_light(float dtf) {
     c64d_glow = lg + 0.55f * beat;
 }
 /* the small turning C64 in the header (in the place of the flat picture): 1 = drawn, 0 = no 3D here (the caller draws the flat picture) */
+#define C64_HDR_SCALE 1.2f                                  /* the header C64 is shown this much larger than the room it takes (it reaches over the card) */
+static struct { gfx_tex *tex; float cx, cy, h; } c64d_pend;
 static int c64d_header(int mi, float cx, float cy, float w, float h, float dtf) {
     C64Gl *g = &c64gl[mi];
     c64d_setup(mi);
     if (g->ready <= 0) return 0;
     c64d_light(dtf);
     float mvp[16], mv[16], led[4] = { c64d_hue + c64d_drift, 0.30f, 0.88f, c64d_glow };
-    c64d_matrices(c64d_t * 0.9f, 0.50f, 0.80f, 440.0f / 256.0f, C64_YSC[mi], mvp, mv);
+    /* the model keeps its size, but the picture is 1.5 times larger than before (smaller fit): the turning C64 never meets the edge of the picture and may reach over the
+       border of the card; the picture is drawn later, on top of everything (c64d_header_flush) */
+    const float over = 1.5f;
+    c64d_matrices(c64d_t * 0.9f, 0.50f, 0.80f / over, 440.0f / 256.0f, C64_YSC[mi], mvp, mv);
     flush();
     gfx_c64_render(g->target2, mvp, mv, g->mesh[0], g->mesh[1], g->ktex, g->mesh[2], g->btex, g->mesh[3], g->mesh[4], led, g->pts);
-    float vt = gfx_target_v_flipped() ? 1.0f : 0.0f, vb = 1.0f - vt, bh = h, bw = h * 440.0f / 256.0f;
+    c64d_pend.tex = g->target2; c64d_pend.cx = cx; c64d_pend.cy = cy; c64d_pend.h = h * over * C64_HDR_SCALE;
+    return 1;
+}
+/* the picture of the header C64, the topmost layer of the frame (called after the whole UI, before the menus) */
+static void c64d_header_flush(void) {
+    if (!c64d_pend.tex) return;
+    float cx = c64d_pend.cx, cy = c64d_pend.cy, bh = c64d_pend.h, bw = bh * 440.0f / 256.0f;
+    float vt = gfx_target_v_flipped() ? 1.0f : 0.0f, vb = 1.0f - vt;
     col c = C(1, 1, 1, 1);
-    gfx_set_texture(g->target2);
+    flush();
+    gfx_set_texture(c64d_pend.tex);
     V(cx - bw / 2, cy - bh / 2, 0, vt, c, 7, 0, 0, 0); V(cx + bw / 2, cy - bh / 2, 1, vt, c, 7, 0, 0, 0); V(cx - bw / 2, cy + bh / 2, 0, vb, c, 7, 0, 0, 0);
     V(cx + bw / 2, cy - bh / 2, 1, vt, c, 7, 0, 0, 0); V(cx + bw / 2, cy + bh / 2, 1, vb, c, 7, 0, 0, 0); V(cx - bw / 2, cy + bh / 2, 0, vb, c, 7, 0, 0, 0);
     flush();
     gfx_set_texture(fonttex);
-    return 1;
+    c64d_pend.tex = NULL;
 }
 
 static void draw_info(float x, float y, float w, float h, float dtf) {

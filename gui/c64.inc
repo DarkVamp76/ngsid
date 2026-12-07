@@ -122,6 +122,7 @@ static int c64d_header(int mi, float cx, float cy, float w, float h, float dtf) 
     c64d_matrices(c64d_t * 0.9f, 0.50f, 0.80f / over, 440.0f / 256.0f, C64_YSC[mi], mvp, mv);
     flush();
     gfx_c64_render(g->target2, mvp, mv, g->mesh[0], g->mesh[1], g->ktex, g->mesh[2], g->btex, g->mesh[3], g->mesh[4], led, g->pts);
+    gfx_set_texture(fonttex);                                   /* the 3D pass left its own texture bound: the text that follows needs the font */
     c64d_pend.tex = g->target2; c64d_pend.cx = cx; c64d_pend.cy = cy; c64d_pend.h = h * over * C64_HDR_SCALE;
     return 1;
 }

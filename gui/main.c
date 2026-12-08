@@ -3825,7 +3825,6 @@ static void iter(void) {
         if (click) { clickx = (int)(clickx * k); clicky = (int)(clicky * k); }
         if (opt_click) { opt_cx = (int)(opt_cx * k); opt_cy = (int)(opt_cy * k); }
         if (rclick) { rclickx = (int)(rclickx * k); rclicky = (int)(rclicky * k); }
-        if (opt_click) { opt_cx = (int)(opt_cx * k); opt_cy = (int)(opt_cy * k); }      /* the options menu: the same view units as the other clicks */
 #endif
         if (ctx_on && click) {                               /* click on the open menu: Share / Info; any click closes it */
             if (clickx >= ctx_x && clickx < ctx_x + CTX_W && clicky >= ctx_y && clicky < ctx_y + ctx_h()) {

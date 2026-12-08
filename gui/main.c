@@ -2041,7 +2041,7 @@ static void draw_options(void) {
         u64_find = 0; snprintf(u64_host, sizeof u64_host, "%s", u64_found); snprintf(opt_buf, sizeof opt_buf, "%s", u64_host);
         opt_edit = 0; u64_save(); u64_stat_start();
     }
-    const float W = view_w - 24 < 560 ? view_w - 24 : 560, H = 460, px = (view_w - W) / 2, py = (view_h - H) / 2;
+    const float W = view_w - 24 < 560 ? view_w - 24 : 560, H = u64_on ? 460 : 504, px = (view_w - W) / 2, py = (view_h - H) / 2;
     if (opt_click && !(opt_cx >= px && opt_cx < px + W && opt_cy >= py && opt_cy < py + H)) { opt_open = 0; opt_edit = 0; SDL_StopTextInput(); opt_click = 0; return; }       /* a click outside closes */
     rect(0, 0, view_w, view_h, alpha(BG0, 0.62f));
     rrect(px - 1, py - 1, W + 2, H + 2, 15, alpha(EDGE, 0.9f)); rrect(px, py, W, H, 14, CARDHI);
@@ -2098,16 +2098,21 @@ static void draw_options(void) {
         if (opt_clicked(fx, ry - 3, sw + 300, sh)) { g_xfade = !g_xfade; u64_save(); }
     }
     ry += 44;
-    {   int xh = hit(fx, ry - 3, sw + 300, sh);
-        rrect(fx, ry - 3, sw, sh, 14, g_resid_filter ? alpha(OKC, 0.55f) : alpha(xh ? VC[0] : FAINT, 0.30f));
-        rrect(fx + (g_resid_filter ? sw - sh + 3 : 3), ry, sh - 6, sh - 6, (sh - 6) / 2, TXT);
-        text(px + 26, ry + 2, 14, DIM, "6581 filter");
-        opt_desc(fx + sw + 14, ry + 2, g_resid_filter ? OKC : DIM, g_resid_filter ? OPT_T("reSIDfp default", "reSIDfp default filter") : OPT_T("ngSid (real 6581)", "ngSid filter (measured on a real 6581)"), px + W - 20);
-        if (opt_clicked(fx, ry - 3, sw + 300, sh)) {
-            g_resid_filter = !g_resid_filter; engine_set_filter6581(g_resid_filter); u64_save();
-            if (g_dev) SDL_LockAudioDevice(g_dev);
-            if (g_tune) engine_apply_filter(g_tune->e);
-            if (g_dev) SDL_UnlockAudioDevice(g_dev);
+    {   /* the 6581 filter: two switches, one switches the other off (one of them is always on) */
+        for (int w = 0; w < 2; w++) {
+            const int me = w == 0 ? !g_resid_filter : g_resid_filter;            /* 0: ngSid Enhanced Filter, 1: reSIDfp Standard Filter */
+            int xh = hit(fx, ry - 3, sw + 300, sh);
+            rrect(fx, ry - 3, sw, sh, 14, me ? alpha(OKC, 0.55f) : alpha(xh ? VC[0] : FAINT, 0.30f));
+            rrect(fx + (me ? sw - sh + 3 : 3), ry, sh - 6, sh - 6, (sh - 6) / 2, TXT);
+            if (w == 0) text(px + 26, ry + 2, 14, DIM, "6581 filter");
+            opt_desc(fx + sw + 14, ry + 2, me ? OKC : DIM, w == 0 ? OPT_T("ngSid Enhanced Filter", "ngSid Enhanced Filter (real 6581)") : OPT_T("reSIDfp Standard Filter", "reSIDfp Standard Filter (default)"), px + W - 20);
+            if (opt_clicked(fx, ry - 3, sw + 300, sh) && !me) {                 /* the one that is off: on, and the other goes off */
+                g_resid_filter = w == 1; engine_set_filter6581(g_resid_filter); u64_save();
+                if (g_dev) SDL_LockAudioDevice(g_dev);
+                if (g_tune) engine_apply_filter(g_tune->e);
+                if (g_dev) SDL_UnlockAudioDevice(g_dev);
+            }
+            if (w == 0) ry += 44;
         }
     }
     }

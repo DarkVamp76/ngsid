@@ -61,6 +61,10 @@ static int g_launch_bg;                    /* iOS: the app was started in the ba
 #if defined(__APPLE__) && TARGET_OS_IPHONE
 /* iOS app glue (ios_glue.m in the private app repo): SDL2 has no safe-area API */
 int ios_safe_insets(SDL_Window *win, float *l, float *t, float *r, float *b);
+#if defined(__APPLE__) && TARGET_OS_TV
+int ios_atmos_start(int rate);                                                    /* ios_glue.m: the surround bed (Atmos 7.1.4 / 7.1 / 5.1): returns the channels in use, 0 = no multichannel output */
+void ios_atmos_stop(void); int ios_atmos_active(void); int ios_atmos_max_channels(void);
+#endif
 void ios_media_setup(void);                                                       /* lock screen / CarPlay: Now Playing and the remote commands */
 void ios_media_update(const char *title, const char *artist, const char *album, int playing, double pos, double duration);
 int ios_media_poll(void);                                                         /* a remote command: 0 play, 1 pause, 2 next, 3 previous, -1 none */
@@ -347,6 +351,13 @@ static vis_t *g_hist;
 static int g_hist_head, g_hist_n;
 static SDL_AudioDeviceID g_dev;
 static char g_error[160];
+#if defined(__APPLE__) && TARGET_OS_TV
+/* Apple TV surround: the voices of the tune go to their own speakers (Dolby Atmos / 7.1 / 5.1 bed made in ios_glue.m). The stems are the post-filter voices of the display synth
+ * (voice 1 front left, voice 2 front right, voice 3 all rear and height speakers, the digi samples the centre), scaled to the loudness of the real mix; the sound of the
+ * emulation itself is muted while the bed plays (the pictures keep using it). Ring: v1, v2, v3, digi. */
+#define NGS_STEMN 16384
+float ngs_stem_ring[4][NGS_STEMN]; volatile unsigned ngs_stem_w; volatile int ngs_stem_on;
+#endif
 
 static void audio_cb(void *ud, Uint8 *stream, int len) {
     (void)ud;
@@ -401,6 +412,25 @@ static void audio_cb(void *ud, Uint8 *stream, int len) {
                     stage[i * 2 + c] = (int16_t)v;
                 }
             }
+#if defined(__APPLE__) && TARGET_OS_TV
+            if (ngs_stem_on) {
+                static double sdc[4], gs = 1.0 / 128.0; double em = 0, es = 0; unsigned sw = ngs_stem_w;
+                const uint8_t *vw[3][3]; int nc = t->nsid < 3 ? t->nsid : 3;
+                for (int c = 0; c < nc; c++) for (int v = 0; v < 3; v++) vw[c][v] = t->syn[c] ? ngsid_voice_wave(t->syn[c], v) : NULL;
+                const uint8_t *dw = ngsid_digi_wave(t->s);
+                for (int i = 0; i < have; i++) {
+                    double x[4] = { 0, 0, 0, 0 }, y[4], sum = 0;
+                    for (int c = 0; c < nc; c++) for (int v = 0; v < 3; v++) if (vw[c][v]) x[v] += vw[c][v][i];
+                    x[3] = dw ? dw[i] : 0;
+                    for (int k = 0; k < 4; k++) { sdc[k] += (x[k] - sdc[k]) * 0.0005; y[k] = x[k] - sdc[k]; sum += y[k]; }
+                    double m = (raw[i * 2] + raw[i * 2 + 1]) * 0.5 / 32768.0;
+                    em += m * m; es += sum * sum;
+                    for (int k = 0; k < 4; k++) ngs_stem_ring[k][(sw + (unsigned)i) & (NGS_STEMN - 1)] = (float)(y[k] * gs * gain);
+                }
+                if (es > 1e-3 && em > 1e-12) { double tg = sqrt(em / es); if (tg < 1.0 / 2048) tg = 1.0 / 2048; if (tg > 1.0 / 16) tg = 1.0 / 16; gs += (tg - gs) * 0.08; }       /* the level of the real mix */
+                __atomic_store_n(&ngs_stem_w, sw + (unsigned)have, __ATOMIC_RELEASE);
+            }
+#endif
             /* shift ring and append */
             memmove(g_vis.ring, g_vis.ring + have, (size_t)(2048 - have) * sizeof(float));
             for (int i = 0; i < have; i++) g_vis.ring[2048 - have + i] = ((float)(stage[i * 2] + stage[i * 2 + 1]) / 65536.0f) / (g_vol * 1.6f > 0.01f ? g_vol * 1.6f : 0.01f);
@@ -428,7 +458,11 @@ static void audio_cb(void *ud, Uint8 *stream, int len) {
         }
         if (lead_left > 0 && u64_on) { lead_left -= have; pos = have; continue; }          /* this block is only for the display: no sound is made anyway */
         int n = have - pos < frames ? have - pos : frames;
+#if defined(__APPLE__) && TARGET_OS_TV
+        if (u64_on || ngs_stem_on) memset(out, 0, (size_t)n * 4); else memcpy(out, stage + pos * 2, (size_t)n * 4);      /* the surround bed makes the sound */
+#else
         if (u64_on) memset(out, 0, (size_t)n * 4); else memcpy(out, stage + pos * 2, (size_t)n * 4);      /* the C64 Ultimate makes the sound; the engine runs on for the display */
+#endif
         out += n * 2; pos += n; frames -= n;
     }
 }
@@ -1314,9 +1348,12 @@ static void fav_toggle(const char *rel) {
  * Up / Down choose, Select acts, Menu closes. The favorites list: Up / Down choose a tune, Select plays it, Menu goes back to the browser. */
 static int tv_fav_sel;                                                   /* the marked row of the favorites list */
 static Uint32 tv_dn_t; static int tv_dn_armed;                          /* Select is down: acts on release, held 0.5 s = the menu */
-static int tv_ctx_open, tv_ctx_sel, tv_ctx_n, tv_ctx_it[4]; static Uint32 tv_ctx_t;
+static int tv_ctx_open, tv_ctx_sel, tv_ctx_n, tv_ctx_it[6]; static Uint32 tv_ctx_t;
+static int g_surr_off;                                                    /* the user switched the automatic surround off (kept in the file surround_off next to the favorites) */
+static void surr_off_save(void) { char fp[1000]; if (fav_file(fp, sizeof fp, 1)) return; char *sl = strrchr(fp, '/'); if (!sl) return; snprintf(sl + 1, sizeof fp - (size_t)(sl + 1 - fp), "surround_off"); if (g_surr_off) { FILE *f = fopen(fp, "wb"); if (f) fclose(f); } else remove(fp); }
+static void surr_off_load(void) { char fp[1000]; if (fav_file(fp, sizeof fp, 0)) return; char *sl = strrchr(fp, '/'); if (!sl) return; snprintf(sl + 1, sizeof fp - (size_t)(sl + 1 - fp), "surround_off"); { FILE *f = fopen(fp, "rb"); g_surr_off = f != NULL; if (f) fclose(f); } }
 static char tv_ctx_rel[768];                                             /* the tune the favorite entry of the menu is about */
-enum { TVC_FAV = 1, TVC_SHOWFAV, TVC_SHOWBROWSER, TVC_CANCEL };
+enum { TVC_FAV = 1, TVC_SHOWFAV, TVC_SHOWBROWSER, TVC_CANCEL, TVC_ATMOS };
 static void tv_ctx_show(void) {
     tv_ctx_rel[0] = 0;
     if (fav_mode) { if (tv_fav_sel >= 0 && tv_fav_sel < nfav) snprintf(tv_ctx_rel, sizeof tv_ctx_rel, "%s", fav[tv_fav_sel].rel); }
@@ -1328,6 +1365,7 @@ static void tv_ctx_show(void) {
     tv_ctx_n = 0;
     if (tv_ctx_rel[0]) tv_ctx_it[tv_ctx_n++] = TVC_FAV;
     tv_ctx_it[tv_ctx_n++] = fav_mode ? TVC_SHOWBROWSER : TVC_SHOWFAV;
+    if (ios_atmos_active() || ios_atmos_max_channels() >= 6) tv_ctx_it[tv_ctx_n++] = TVC_ATMOS;           /* stereo <-> surround (only when the Apple TV is set up for more than stereo) */
     tv_ctx_it[tv_ctx_n++] = TVC_CANCEL;
     tv_ctx_open = 1; tv_ctx_sel = 0; tv_ctx_t = SDL_GetTicks();
 }
@@ -1337,6 +1375,10 @@ static void tv_ctx_act(void) {
     case TVC_FAV: fav_toggle(tv_ctx_rel); if (tv_fav_sel >= nfav) tv_fav_sel = nfav - 1; if (tv_fav_sel < 0) tv_fav_sel = 0; break;
     case TVC_SHOWFAV: fav_mode = 1; browse = 0; if (tv_fav_sel >= nfav) tv_fav_sel = 0; break;
     case TVC_SHOWBROWSER: fav_mode = 0; browse = 1; break;
+    case TVC_ATMOS:
+        if (ios_atmos_active()) { ios_atmos_stop(); ngs_stem_on = 0; g_surr_off = 1; surr_off_save(); snprintf(toast_txt, sizeof toast_txt, "Stereo"); toast_t = 2.0f; }
+        else { g_surr_off = 0; surr_off_save(); int n = ios_atmos_start(g_rate); ngs_stem_on = n > 0; snprintf(toast_txt, sizeof toast_txt, n ? "Surround on" : "Surround: no multichannel output"); toast_t = 2.5f; }
+        break;
     default: break;
     }
 }
@@ -1955,7 +1997,7 @@ static void ctx_open(const char *rel) {
 static void tv_ctx_draw(float W, float H) {                              /* the menu (Select held): a panel in the middle, the chosen row marked */
     if (!tv_ctx_open) return;
     const char *fav_txt = fav_find(tv_ctx_rel) >= 0 ? "Remove from favorites" : "Add to favorites";
-    const char *nm[5] = { "", fav_txt, "Show favorites", "Show the HVSC browser", "Cancel" };
+    const char *nm[6] = { "", fav_txt, "Show favorites", "Show the HVSC browser", "Cancel", ios_atmos_active() ? "Switch to stereo" : "Switch to surround" };
     float rh = 54, pw = 560, ph = 24 + (float)tv_ctx_n * rh + 24, px = (W - pw) / 2, py = (H - ph) / 2;
     rect(0, 0, W, H, alpha(BG0, 0.55f));
     rrect(px - 1, py - 1, pw + 2, ph + 2, 15, alpha(EDGE, 0.9f)); rrect(px, py, pw, ph, 14, CARDHI);
@@ -3585,6 +3627,13 @@ static void iter(void) {
         tv_menu_note = &menu_t;
         SDL_SetHint("NG_TV_MENU_TO_SYSTEM", pass ? "1" : "0");
         if (tv_dn_armed && SDL_GetTicks() - tv_dn_t >= 500) { tv_dn_armed = 0; tv_ctx_show(); }
+        {   /* the Apple TV is set up for more than stereo: the surround bed starts by itself while a tune plays (the menu switches it off for good) */
+            static Uint32 sa_t; static int sa_tries; static const void *sa_tune; static int loaded;
+            if (!loaded) { loaded = 1; surr_off_load(); }
+            if (g_tune != sa_tune) { sa_tune = g_tune; sa_tries = 0; }
+            if (SDL_GetTicks() - sa_t > 2000) { sa_t = SDL_GetTicks();
+                if (!g_surr_off && g_tune && !g_paused && !u64_on && !ios_atmos_active() && !tv_ctx_open && sa_tries < 3 && ios_atmos_max_channels() >= 6) { sa_tries++; int n = ios_atmos_start(g_rate); ngs_stem_on = n > 0; } }
+        }
         if (getenv("NGSID_TEST_TVCTX")) { static int o; if (!o && SDL_GetTicks() > 4000) { o = 1;
             if (getenv("NGSID_TEST_TVFAV")) { if (!nfav) { fav_add_raw("MUSICIANS/H/Hubbard_Rob/Commando.sid"); fav_add_raw("MUSICIANS/G/Galway_Martin/Comic_Bakery.sid"); } fav_mode = 1; browse = 0; }
             tv_ctx_show(); } }                                    /* test hook: the menu (and the favorites list) */

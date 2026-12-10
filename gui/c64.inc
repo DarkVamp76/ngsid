@@ -109,7 +109,7 @@ static void c64d_light(float dtf) {
 }
 /* the small turning C64 in the header (in the place of the flat picture): 1 = drawn, 0 = no 3D here (the caller draws the flat picture) */
 #define C64_HDR_SCALE 1.2f                                  /* the header C64 is shown this much larger than the room it takes (it reaches over the card) */
-static struct { gfx_tex *tex; float cx, cy, h; } c64d_pend;
+static struct { gfx_tex *tex; float cx, cy, h, ox, oy; } c64d_pend;                  /* (ox, oy: the offset of the page that drew it; it is added when the vertices are emitted, which happens later, in the flush) */
 static int c64d_header(int mi, float cx, float cy, float w, float h, float dtf) {
     C64Gl *g = &c64gl[mi];
     c64d_setup(mi);
@@ -123,7 +123,7 @@ static int c64d_header(int mi, float cx, float cy, float w, float h, float dtf) 
     flush();
     gfx_c64_render(g->target2, mvp, mv, g->mesh[0], g->mesh[1], g->ktex, g->mesh[2], g->btex, g->mesh[3], g->mesh[4], led, g->pts);
     gfx_set_texture(fonttex);                                   /* the 3D pass left its own texture bound: the text that follows needs the font */
-    c64d_pend.tex = g->target2; c64d_pend.cx = cx; c64d_pend.cy = cy; c64d_pend.h = h * over * C64_HDR_SCALE;
+    c64d_pend.tex = g->target2; c64d_pend.ox = g_ox; c64d_pend.oy = g_oy; c64d_pend.cx = cx; c64d_pend.cy = cy; c64d_pend.h = h * over * C64_HDR_SCALE;
     return 1;
 }
 /* the picture of the header C64, the topmost layer of the frame (called after the whole UI, before the menus) */
@@ -134,9 +134,11 @@ static void c64d_header_flush(void) {
     col c = C(1, 1, 1, 1);
     flush();
     gfx_set_texture(c64d_pend.tex);
+    const float sox = g_ox, soy = g_oy; g_ox = c64d_pend.ox; g_oy = c64d_pend.oy;
     V(cx - bw / 2, cy - bh / 2, 0, vt, c, 7, 0, 0, 0); V(cx + bw / 2, cy - bh / 2, 1, vt, c, 7, 0, 0, 0); V(cx - bw / 2, cy + bh / 2, 0, vb, c, 7, 0, 0, 0);
     V(cx + bw / 2, cy - bh / 2, 1, vt, c, 7, 0, 0, 0); V(cx + bw / 2, cy + bh / 2, 1, vb, c, 7, 0, 0, 0); V(cx - bw / 2, cy + bh / 2, 0, vb, c, 7, 0, 0, 0);
     flush();
+    g_ox = sox; g_oy = soy;
     gfx_set_texture(fonttex);
     c64d_pend.tex = NULL;
 }

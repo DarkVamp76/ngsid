@@ -96,6 +96,12 @@ static int ios_bg_watch(void *ud, SDL_Event *e) {      /* called by SDL on the m
 void mac_setup(void);
 void mac_media_update(const char *title, const char *artist, const char *album, int playing, double pos, double duration);
 int mac_media_poll(void);                                                         /* a remote command: 0 play, 1 pause, 2 next, 3 previous, -1 none */
+void mac_media_set_cover(const unsigned char *px, int w, int h);                  /* the cover for the Now Playing display: RGBA, opaque, top row first; NULL = none */
+void mac_media_set_cover_icon(const char *name);                                  /* the SID icon ("6581" / "8580") that the next mac_media_set_cover draws at the lower right */
+void mac_airplay_place(SDL_Window *win, float x, float y, float size, int visible);   /* the native AirPlay button over the window (points, top left origin) */
+#define ios_media_set_cover mac_media_set_cover                                   /* the cover and the AirPlay button are drawn by the same code as on iOS */
+#define ios_media_set_cover_icon mac_media_set_cover_icon
+#define ios_airplay_place mac_airplay_place
 #endif
 
 /* ================================================================== batched 2D renderer */
@@ -2506,8 +2512,8 @@ static void draw_level_card(float x, float sy, float w, float sh) {
 
 /* ================================================================== portrait layout (phones)
  * Virtual width 440: header, voices (or orb) + digi, filter strip, spectrum + level, transport with a LIST button. */
-#if defined(__APPLE__) && TARGET_OS_IPHONE
-/* the AirPlay button: a native view over the window (AVRoutePickerView, ios_glue.m); here only its round background is drawn and the place is remembered for the frame */
+#if defined(__APPLE__) && (TARGET_OS_IPHONE || TARGET_OS_OSX)
+/* the AirPlay button: a native view over the window (AVRoutePickerView, ios_glue.m / macos_glue.m); here only its round background is drawn and the place is remembered for the frame */
 static float g_ap_x, g_ap_y, g_ap_r; static int g_ap_seen;
 static void draw_airplay_corner(float cx, float cy, float r) {
     rrect(cx - r, cy - r, 2 * r, 2 * r, r, C(0.13f, 0.18f, 0.28f, 0.92f));
@@ -3076,7 +3082,7 @@ static void draw_ui(const vis_t *vs, double t, double dt) {
                 if (g_paused) text_right(ax + aw - 22 - text_width(lb, 13), hy + 88, 13, VC[2], "PAUSED  \xb7  ");
             }
         }
-#if defined(__APPLE__) && TARGET_OS_IPHONE
+#if defined(__APPLE__) && (TARGET_OS_IPHONE || TARGET_OS_OSX)
         draw_airplay_corner(ax + aw - 160, hy + hh - 30, 16);      /* landscape: left of the SONG / PAUSED lines, bottom right of the header card */
 #endif
     }
@@ -3343,6 +3349,8 @@ static void audio_watch(void) {
 }
 /* Lock screen / Control Center / CarPlay: title, author, released + tune number and the position go to Now Playing when something changed (and every 15 s); the remote
  * commands (0 play, 1 pause, 2 next tune, 3 previous tune) are picked up here. */
+#endif
+#if defined(__APPLE__) && (TARGET_OS_IPHONE || TARGET_OS_OSX)
 /* The cover of the lock screen / Control Center: the C64 of the chip model (6581 or 8580) in the middle of a dark square, drawn once per model (bilinear, the picture is premultiplied). */
 #define COVER_PX 512
 /* text into the cover (CPU): the glyphs of the font atlas, scaled, alpha-blended; returns nothing, y = top of the line */
@@ -3425,6 +3433,8 @@ static void ios_cover_set(int idx, const char *title, const char *by) {
     ios_media_set_cover_icon(idx ? "8580" : "6581");
     ios_media_set_cover(buf, COVER_PX, COVER_PX);
 }
+#endif
+#if defined(__APPLE__) && TARGET_OS_IPHONE
 /* the first tune after a start in the background: the first entry of the playlist, the last favorite, or the start tune */
 static void ios_start_idle(void) {
     if (g_tune || SDL_AtomicGet(&job.state)) return;
@@ -3531,6 +3541,11 @@ static void mac_media_sync(void) {
     if (now != mp || strcmp(title, mt) || strcmp(artist, ma) || strcmp(album, mb) || t - mt0 > 15000) {
         mp = now; mt0 = t; snprintf(mt, sizeof mt, "%s", title); snprintf(ma, sizeof ma, "%s", artist); snprintf(mb, sizeof mb, "%s", album);
         mac_media_update(mt, ma, mb, now, (double)g_vis.frames / g_rate, g_tune ? tune_len_ms(g_tune, NULL) / 1000.0 : 0);
+    }
+    if (tn) {        /* the cover: the C64 of the chip, the title and the author, the chip icon (set again when the tune changes) */
+        static char csig[400]; char cnow[400]; int idx = tn->model[0] == 8580 ? 1 : 0;
+        snprintf(cnow, sizeof cnow, "%d|%s|%s", idx, title, tn->info.author);
+        if (strcmp(cnow, csig)) { snprintf(csig, sizeof csig, "%s", cnow); ios_cover_set(idx, title, tn->info.author); }
     }
 }
 #endif
@@ -4002,7 +4017,7 @@ static void iter(void) {
             save_screenshot(shot, dw, dh);
             running = 0;
         }
-#if defined(__APPLE__) && TARGET_OS_IPHONE
+#if defined(__APPLE__) && (TARGET_OS_IPHONE || TARGET_OS_OSX)
         {   /* the AirPlay button: view units -> points (vpx / vpy is in pixels, GL counts the bottom inset as y) */
             int show = g_ap_seen && ww > 0 && wh > 0;
             if (show) ios_airplay_place(win, (((float)vpx + g_ap_x * view_scale) * ww / fdw), ((((float)(fdh - dh - vpy)) + g_ap_y * view_scale) * wh / fdh), 2 * g_ap_r * view_scale * ww / fdw, 1);

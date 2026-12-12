@@ -2516,7 +2516,9 @@ static void draw_level_card(float x, float sy, float w, float sh) {
 /* the AirPlay button: a native view over the window (AVRoutePickerView, ios_glue.m / macos_glue.m); here only its round background is drawn and the place is remembered for the frame */
 static float g_ap_x, g_ap_y, g_ap_r; static int g_ap_seen;
 static void draw_airplay_corner(float cx, float cy, float r) {
-    rrect(cx - r, cy - r, 2 * r, 2 * r, r, C(0.13f, 0.18f, 0.28f, 0.92f));
+#if !(defined(__APPLE__) && TARGET_OS_OSX)
+    rrect(cx - r, cy - r, 2 * r, 2 * r, r, C(0.13f, 0.18f, 0.28f, 0.92f));          /* (the Mac: no background, the symbol alone) */
+#endif
     g_ap_x = cx; g_ap_y = cy; g_ap_r = r; g_ap_seen = 1;
 }
 #endif
@@ -3082,7 +3084,7 @@ static void draw_ui(const vis_t *vs, double t, double dt) {
                 if (g_paused) text_right(ax + aw - 22 - text_width(lb, 13), hy + 88, 13, VC[2], "PAUSED  \xb7  ");
             }
         }
-#if defined(__APPLE__) && (TARGET_OS_IPHONE || TARGET_OS_OSX)
+#if defined(__APPLE__) && TARGET_OS_IPHONE
         draw_airplay_corner(ax + aw - 160, hy + hh - 30, 16);      /* landscape: left of the SONG / PAUSED lines, bottom right of the header card */
 #endif
     }
@@ -3112,11 +3114,19 @@ static void draw_ui(const vis_t *vs, double t, double dt) {
 
     /* ---------------- digi channel */
     float dy = vy + vh + M, dh = 96;
+#if defined(__APPLE__) && TARGET_OS_OSX
+    const float apw = 56;                                   /* the Mac: the digi card is narrower, the AirPlay button sits next to it */
+#else
+    const float apw = 0;
+#endif
     if (g_orb == 1) draw_orb(ax, vy, aw, dy + dh - vy, (float)dt);
     else if (g_orb == 2) draw_notes(ax, vy, aw, dy + dh - vy, vs, (float)dt);
     else if (g_orb == 3) draw_info(ax, vy, aw, dy + dh - vy, (float)dt);
-    else draw_digi(ax, dy, aw, dh, vs);
-    if (!g_orb && clicked(ax, dy, aw, dh)) { int ds = digi_source(vs); g_mute ^= ds >= 0 ? 1u << ds : 8u; apply_mute(); click = 0; }
+    else draw_digi(ax, dy, aw - apw, dh, vs);
+#if defined(__APPLE__) && TARGET_OS_OSX
+    draw_airplay_corner(ax + aw - 22, dy + 22, 22);              /* top edge in line with the top of the digi card */
+#endif
+    if (!g_orb && clicked(ax, dy, aw - apw, dh)) { int ds = digi_source(vs); g_mute ^= ds >= 0 ? 1u << ds : 8u; apply_mute(); click = 0; }
 
     /* ---------------- SID strip (filter, volume) */
     float fy = dy + dh + M, fh = 46;

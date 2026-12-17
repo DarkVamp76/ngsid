@@ -526,7 +526,7 @@ static void u64_save_host(void) {                                               
     if (!u64_cfgdir[0]) return;
     char p[1000]; snprintf(p, sizeof p, "%s/c64u.txt", u64_cfgdir);
     FILE *f = fopen(p, "w"); if (!f) return;
-    fprintf(f, "%s\nlead=%d\nxfade=%d\nresidfilter=%d\ndirect=%d\n", u64_host, u64_lead_ms, g_xfade, g_resid_filter, u64_dir_want); fclose(f);
+    fprintf(f, "%s\nlead=%d\nxfade=%d\nresidfilter=%d\ndirect=%d\nrnd=%d\n", u64_host, u64_lead_ms, g_xfade, g_resid_filter, u64_dir_want, g_rnd); fclose(f);
 }
 static void u64_dir_setup(void) {                      /* direct mode: ring, sender thread and the tap into the engine (once) */
 #ifdef U64_NODIRECT
@@ -642,6 +642,7 @@ static void u64_configure(const char *cfgdir) {
         if (!strncmp(l, "xfade=", 6)) g_xfade = atoi(l + 6) != 0;
         else if (!strncmp(l, "residfilter=", 12)) g_resid_filter = atoi(l + 12) != 0;
         else if (!strncmp(l, "direct=", 7)) u64_direct = u64_dir_want = atoi(l + 7) != 0;
+        else if (!strncmp(l, "rnd=", 4)) g_rnd = atoi(l + 4) != 0;
     }
     fclose(f);
 }

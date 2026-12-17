@@ -339,6 +339,7 @@ static int g_pal_override = -1;
 static int g_sid_model = -1;      /* -1 = from the tune */
 static unsigned g_mute;
 static float g_vol = 0.8f;
+static int g_rnd;                          /* RND: at the end of a tune the next one is a random tune from the composers area of the HVSC (fetched in advance); saved with the setup */
 static int g_xfade = 1;                    /* SETUP: at the end of a tune the next one fades in over the last seconds of the old one (local sound only) */
 #define XFADE_MS 3000
 static int g_resid_filter;                 /* SETUP: the 6581 filter of the reSIDfp default instead of ngSid's (measured on a real chip) */
@@ -951,6 +952,7 @@ static int browse_cur_row(void) {
     return -1;
 }
 
+static int dice_roll, dice_stop_req;         /* the dice (below): rolling / the tune has arrived */
 static void job_poll(void) {
 #ifdef __EMSCRIPTEN__
     if (SDL_AtomicGet(&job.state) == 1 && hvsc_web_ready(job.kind == 0 ? "list" : "file", job.path)) job_fn(NULL);
@@ -987,6 +989,7 @@ static void job_poll(void) {
         cp_pending[0] = 0;
     }
     SDL_AtomicSet(&job.state, 0);
+    if (dice_roll) dice_stop_req = 1;                          /* the dice settles (the tune is there, or the fetch failed) */
     if (chain) { char pf[768]; snprintf(pf, sizeof pf, "%s", cp_pending); cp_pending[0] = 0; job_start(1, pf); }
 }
 
@@ -1034,6 +1037,43 @@ static void change_song(int delta) {
     play_index(cur, s);
 }
 
+/* ---- RND: the next random tune of the composers area is fetched in advance (an own thread: the job is for what the user clicks), so that it starts
+ * the moment the tune ends. For music in the background (a drive, coding): the end of a tune and the next button draw a new one, no sub tunes. ---- */
+static struct { SDL_atomic_t state; char rel[600]; char file[1100]; Uint32 fail_t; int want; } pf;     /* state: 0 nothing, 1 fetching, 2 ready, 3 failed */
+static int pf_fn(void *ud) { (void)ud; SDL_AtomicSet(&pf.state, hvsc_fetch(pf.rel, pf.file, sizeof pf.file) == 0 ? 2 : 3); return 0; }
+static void pf_start(void) {
+    if (SDL_AtomicGet(&pf.state)) return;
+    if (pf.fail_t && SDL_GetTicks() - pf.fail_t < 8000) return;           /* the last try failed (offline?): wait a little */
+    if (hvsc_random_musician(pf.rel, sizeof pf.rel) != 1) return;
+    SDL_AtomicSet(&pf.state, 1);
+    SDL_Thread *t = SDL_CreateThread(pf_fn, "rnd", NULL);
+    if (t) SDL_DetachThread(t); else SDL_AtomicSet(&pf.state, 0);
+}
+static void rnd_play_ready(void) {                                           /* the fetched tune starts (as a tune of the job does) */
+    int idx = -1;
+    for (int i = 0; i < npl; i++) if (!strcmp(pl[i].path, pf.file)) { idx = i; break; }
+    if (idx < 0) { add_file(pf.file); idx = npl - 1; }
+    if (!pl[idx].rel) pl[idx].rel = strdup(pf.rel);
+    SDL_AtomicSet(&pf.state, 0); pf.want = 0;
+    play_index(idx, 0);
+}
+static int rnd_next(void) {                    /* 1 = handled: the fetched tune starts now (or as soon as it is there); 0 = no list yet, go on as usual */
+    if (hvsc_songlen_state() != 1) return 0;
+    int s = SDL_AtomicGet(&pf.state);
+    if (s == 2) { rnd_play_ready(); return 1; }
+    pf.want = 1;
+    if (s == 3) SDL_AtomicSet(&pf.state, 0);
+    pf.fail_t = 0; pf_start();
+    return 1;
+}
+static void rnd_poll(void) {                   /* every frame, also in the background */
+    if (!g_rnd) return;
+    int s = SDL_AtomicGet(&pf.state);
+    if (s == 3) { pf.fail_t = SDL_GetTicks(); SDL_AtomicSet(&pf.state, 0); s = 0; }
+    if (s == 2 && pf.want) { rnd_play_ready(); return; }
+    if (s == 0 && (g_tune || pf.want)) pf_start();                              /* while a tune plays: the next one is fetched */
+}
+
 static void change_file(int delta) {
     if (fav_mode && nfav) {                    /* FAV is shown: step through the favorites */
         if (SDL_AtomicGet(&job.state)) return;
@@ -1062,6 +1102,7 @@ static void change_file(int delta) {
 
 /* transport buttons: next/previous sub tune, and when there is none left (or the file has only one) the next/previous file of the list */
 static void step_tune(int delta) {
+    if (delta > 0 && g_rnd && rnd_next()) return;                  /* RND: the next one is a random tune (no sub tunes) */
     int n = g_tune ? g_tune->info.songs : 1;
     if (delta > 0 && cur_song < n) change_song(1);
     else if (delta < 0 && cur_song > 1) change_song(-1);
@@ -2195,6 +2236,312 @@ static void opt_key(const SDL_Event *e) { (void)e; }
 static void opt_text(const char *t) { (void)t; }
 static void draw_options(void) {}
 #endif
+/* ---------------------------------------------------------------- Dice: a random tune from the composers area of the HVSC (MUSICIANS/).
+ * A little 3D die at the bottom of the list (as in ngPlayer). A click rolls it (it tumbles while the tune is fetched) and it settles on a face. */
+static void hvsc_dice(void);
+static double g_dt;                          /* seconds of the last frame (draw_ui) */
+static int dice_roll, dice_stop_req;         /* rolling / the module has arrived, stop as soon as the roll was long enough */
+static float dice_t, dice_since, dice_hop, dice_w[3], dice_Rm[3][3] = { {1, 0, 0}, {0, 1, 0}, {0, 0, 1} };   /* orientation + angular velocity */
+
+static void dice_start(void) {
+    dice_roll = 1; dice_stop_req = 0; dice_since = 0;
+    dice_w[0] = 7.5f; dice_w[1] = -9.5f; dice_w[2] = 5.5f;
+}
+static void m3_mul(float r[3][3], const float a[3][3], const float b[3][3]) {
+    float t[3][3];
+    for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) t[i][j] = a[i][0] * b[0][j] + a[i][1] * b[1][j] + a[i][2] * b[2][j];
+    memcpy(r, t, sizeof t);
+}
+static void m3_rot(float m[3][3], int axis, float a) {
+    float c = cosf(a), s = sinf(a);
+    memset(m, 0, 9 * sizeof(float));
+    int i = (axis + 1) % 3, j = (axis + 2) % 3;
+    m[axis][axis] = 1; m[i][i] = c; m[i][j] = -s; m[j][i] = s; m[j][j] = c;
+}
+static void m3_axis(float m[3][3], const float ax[3], float a) {   /* rotation by a around the unit vector ax (Rodrigues) */
+    float c = cosf(a), s = sinf(a), t = 1 - c, x = ax[0], y = ax[1], z = ax[2];
+    float r[3][3] = { { t * x * x + c, t * x * y - s * z, t * x * z + s * y }, { t * x * y + s * z, t * y * y + c, t * y * z - s * x },
+                      { t * x * z - s * y, t * y * z + s * x, t * z * z + c } };
+    memcpy(m, r, sizeof r);
+}
+static void dice_view(float V[3][3]) {                     /* the slightly wobbling view tilt */
+    float V1[3][3], V2[3][3];
+    m3_rot(V1, 0, 0.45f + 0.05f * sinf(dice_t * 0.9f)); m3_rot(V2, 1, -0.55f + 0.10f * sinf(dice_t * 1.1f));
+    m3_mul(V, V1, V2);
+}
+
+/* ---- the die: an icosahedron (D20), flat shaded facets with a number on each face ---- */
+typedef struct { float v[12][3]; int tri[20][3]; float n[20][3], u[20][3], w[20][3]; int num[20]; } d20_t;
+static d20_t D20; static int d20_ready;
+static void d20_init(void) {
+    const float ph = 1.6180340f, nl = 1.0f / sqrtf(1 + ph * ph);
+    static const signed char B[12][3] = { {0, 1, 1}, {0, 1, -1}, {0, -1, 1}, {0, -1, -1}, {1, 1, 0}, {1, -1, 0}, {-1, 1, 0}, {-1, -1, 0}, {1, 0, 1}, {-1, 0, 1}, {1, 0, -1}, {-1, 0, -1} };
+    for (int i = 0; i < 12; i++) {           /* (0,±1,±φ) (±1,±φ,0) (±φ,0,±1) : the table cycles which coordinate carries φ */
+        float a = (float)B[i][0], b = (float)B[i][1], c = (float)B[i][2], x, y, z;
+        if (i < 4) { x = 0; y = b; z = c * ph; } else if (i < 8) { x = a; y = b * ph; z = 0; } else { x = a * ph; y = 0; z = c; }
+        D20.v[i][0] = x * nl; D20.v[i][1] = y * nl; D20.v[i][2] = z * nl;
+    }
+    int nf = 0;
+    float edge2 = 4.0f * nl * nl;
+    for (int a = 0; a < 12; a++) for (int b = a + 1; b < 12; b++) for (int c = b + 1; c < 12; c++) {
+        int p[3] = { a, b, c }; int ok = 1;
+        for (int e = 0; e < 3; e++) {
+            const float *P = D20.v[p[e]], *Q = D20.v[p[(e + 1) % 3]];
+            float dd = (P[0] - Q[0]) * (P[0] - Q[0]) + (P[1] - Q[1]) * (P[1] - Q[1]) + (P[2] - Q[2]) * (P[2] - Q[2]);
+            if (fabsf(dd - edge2) > 0.02f) ok = 0;
+        }
+        if (!ok || nf >= 20) continue;
+        D20.tri[nf][0] = a; D20.tri[nf][1] = b; D20.tri[nf][2] = c; nf++;
+    }
+    for (int f = 0; f < 20; f++) {
+        float g[3] = { 0, 0, 0 };
+        for (int k = 0; k < 3; k++) for (int e = 0; e < 3; e++) g[e] += D20.v[D20.tri[f][k]][e] / 3.0f;
+        float l = sqrtf(g[0] * g[0] + g[1] * g[1] + g[2] * g[2]);
+        for (int e = 0; e < 3; e++) D20.n[f][e] = g[e] / l;
+        const float *P = D20.v[D20.tri[f][0]];                    /* u: from the centre of the face to its first corner, v = n x u (so u x v = n) */
+        float u[3] = { P[0] - g[0], P[1] - g[1], P[2] - g[2] }, ul = sqrtf(u[0] * u[0] + u[1] * u[1] + u[2] * u[2]);
+        for (int e = 0; e < 3; e++) D20.u[f][e] = u[e] / ul;
+        const float *n = D20.n[f], *uu = D20.u[f];
+        D20.w[f][0] = n[1] * uu[2] - n[2] * uu[1]; D20.w[f][1] = n[2] * uu[0] - n[0] * uu[2]; D20.w[f][2] = n[0] * uu[1] - n[1] * uu[0];
+    }
+    for (int f = 0; f < 20; f++) D20.num[f] = 0;                  /* numbers 1..20, opposite faces add up to 21 */
+    int k = 1;
+    for (int f = 0; f < 20; f++) {
+        if (D20.num[f]) continue;
+        int o = -1; float best = 2;
+        for (int g = 0; g < 20; g++) { float d = D20.n[f][0] * D20.n[g][0] + D20.n[f][1] * D20.n[g][1] + D20.n[f][2] * D20.n[g][2]; if (d < best) { best = d; o = g; } }
+        D20.num[f] = k; D20.num[o] = 21 - k; k++;
+    }
+    d20_ready = 1;
+}
+/* digits as strokes on a 2 x 4 grid (y up): x y pairs, -1 starts the next stroke, -2 ends the glyph */
+static const signed char DG[10][30] = {
+    { 0, 0, 2, 0, 2, 4, 0, 4, 0, 0, -2 },
+    { 0, 3, 1, 4, 1, 0, -2 },
+    { 0, 4, 2, 4, 2, 2, 0, 2, 0, 0, 2, 0, -2 },
+    { 0, 4, 2, 4, 2, 0, 0, 0, -1, 0, 2, 2, 2, -2 },
+    { 0, 4, 0, 2, 2, 2, -1, 2, 4, 2, 0, -2 },
+    { 2, 4, 0, 4, 0, 2, 2, 2, 2, 0, 0, 0, -2 },
+    { 2, 4, 0, 4, 0, 0, 2, 0, 2, 2, 0, 2, -2 },
+    { 0, 4, 2, 4, 1, 0, -2 },
+    { 0, 0, 2, 0, 2, 4, 0, 4, 0, 0, -1, 0, 2, 2, 2, -2 },
+    { 2, 2, 0, 2, 0, 4, 2, 4, 2, 0, 0, 0, -2 } };
+/* a number written in the plane of a face: centre c, axes u (right) and v (up), height h (in model units) */
+static void d20_number(int num, const float P[3], const float U[3], const float W[3], float h, float sx, float cx, float py, float lw, col c, float depth) {
+    int dg[2], nd = 0;
+    if (num >= 10) dg[nd++] = num / 10;
+    dg[nd++] = num % 10;
+    float gw = h * 0.5f, gap = h * 0.22f, tot = nd * gw + (nd - 1) * gap, x0 = -tot * 0.5f;
+    for (int d = 0; d < nd; d++, x0 += gw + gap) {
+        const signed char *g = DG[dg[d]];
+        float xy[16]; int np = 0;
+        for (int i = 0;; i += 2) {
+            if (g[i] < 0) {
+                if (np > 1) polyline(xy, np, lw, 2.2f, c);
+                np = 0;
+                if (g[i] == -2) break;
+                i -= 1; continue;
+            }
+            float a = x0 + g[i] * 0.5f * gw, b = (g[i + 1] * 0.25f - 0.5f) * h;
+            float X = P[0] + a * U[0] + b * W[0], Y = P[1] + a * U[1] + b * W[1], Z = P[2] + a * U[2] + b * W[2];
+            float pz = 1.0f / (1.0f - 0.10f * Z);
+            xy[np * 2] = cx + X * sx * pz; xy[np * 2 + 1] = py - Y * sx * pz; np++;
+        }
+    }
+    (void)depth;
+}
+static unsigned g_fid, dice_fid = ~0u;      /* frame counter: the dice state advances once per frame, however often it is drawn */
+static void dice_step(void) {
+    if (dice_fid == g_fid) return;
+    dice_fid = g_fid;
+    if (!d20_ready) d20_init();
+    float dt = (float)g_dt > 0.1f ? 0.1f : (float)g_dt;
+    dice_t += dt;
+    float wl = sqrtf(dice_w[0] * dice_w[0] + dice_w[1] * dice_w[1] + dice_w[2] * dice_w[2]);
+    if (dice_roll) {
+        dice_since += dt;
+        if (dice_stop_req && dice_since > 1.1f) dice_roll = 0;
+    } else {
+        float damp = expf(-dt * 3.5f);
+        for (int k = 0; k < 3; k++) dice_w[k] *= damp;
+        wl *= damp;
+    }
+    if (wl > 1e-4f) {                                       /* tumble */
+        float ax[3] = { dice_w[0] / wl, dice_w[1] / wl, dice_w[2] / wl }, dR[3][3];
+        m3_axis(dR, ax, wl * dt); m3_mul(dice_Rm, dR, dice_Rm);
+    }
+    if (!dice_roll && wl < 3.0f) {                          /* come to rest with the best facing face turned to the viewer */
+        float V[3][3], tg[3], bn[3] = { 0, 0, 1 }, best = -2;
+        dice_view(V);
+        for (int k = 0; k < 3; k++) tg[k] = V[2][k];                      /* V^T * (0,0,1) = third row of V */
+        for (int f = 0; f < 20; f++) {
+            float c[3], d;
+            for (int k = 0; k < 3; k++) c[k] = dice_Rm[k][0] * D20.n[f][0] + dice_Rm[k][1] * D20.n[f][1] + dice_Rm[k][2] * D20.n[f][2];
+            d = c[0] * tg[0] + c[1] * tg[1] + c[2] * tg[2];
+            if (d > best) { best = d; bn[0] = c[0]; bn[1] = c[1]; bn[2] = c[2]; }
+        }
+        float ax[3] = { bn[1] * tg[2] - bn[2] * tg[1], bn[2] * tg[0] - bn[0] * tg[2], bn[0] * tg[1] - bn[1] * tg[0] };
+        float al = sqrtf(ax[0] * ax[0] + ax[1] * ax[1] + ax[2] * ax[2]);
+        if (al > 1e-5f) {
+            float ang = atan2f(al, best), k = dt * 9 > 1 ? 1 : dt * 9, dR[3][3];
+            for (int e = 0; e < 3; e++) ax[e] /= al;
+            m3_axis(dR, ax, ang * k); m3_mul(dice_Rm, dR, dice_Rm);
+        }
+    }
+    {   /* keep the matrix orthonormal */
+        float *r0 = dice_Rm[0], *r1 = dice_Rm[1], *r2 = dice_Rm[2];
+        float l = sqrtf(r0[0] * r0[0] + r0[1] * r0[1] + r0[2] * r0[2]); for (int k = 0; k < 3; k++) r0[k] /= l;
+        float d = r0[0] * r1[0] + r0[1] * r1[1] + r0[2] * r1[2]; for (int k = 0; k < 3; k++) r1[k] -= d * r0[k];
+        l = sqrtf(r1[0] * r1[0] + r1[1] * r1[1] + r1[2] * r1[2]); for (int k = 0; k < 3; k++) r1[k] /= l;
+        r2[0] = r0[1] * r1[2] - r0[2] * r1[1]; r2[1] = r0[2] * r1[0] - r0[0] * r1[2]; r2[2] = r0[0] * r1[1] - r0[1] * r1[0];
+    }
+    dice_hop += ((dice_roll ? 1.0f : 0.0f) - dice_hop) * (dt * 8 > 1 ? 1 : dt * 8);
+}
+/* The shadow of the die on the floor, computed from the geometry: the 12 corners of the icosahedron are projected along the light onto a floor
+ * plane, the shadow is the convex hull of the projected corners (the shadow of a convex body). It is drawn as a few stacked, growing copies for a
+ * soft edge; the higher the die hops, the larger, fainter and softer the shadow becomes. Light direction as in the shading of the faces. */
+static void dice_shadow(float cx, float cy, float sc, float hopw, const float Rm[3][3], const float V[3][3]) {
+    const float lx = -0.40f, ly = 0.70f, lz = 0.59f, yf = -1.02f;
+    float Lw[3] = { V[0][0] * lx + V[1][0] * ly + V[2][0] * lz, V[0][1] * lx + V[1][1] * ly + V[2][1] * lz, V[0][2] * lx + V[1][2] * ly + V[2][2] * lz };   /* light in the world of the die */
+    if (Lw[1] < 0.30f) Lw[1] = 0.30f;
+    float P[12][2];
+    for (int i = 0; i < 12; i++) {
+        float p[3], q[3], S[3];
+        for (int k = 0; k < 3; k++) p[k] = Rm[k][0] * D20.v[i][0] + Rm[k][1] * D20.v[i][1] + Rm[k][2] * D20.v[i][2];
+        p[1] += hopw;
+        float t = (p[1] - yf) / Lw[1];
+        for (int k = 0; k < 3; k++) q[k] = p[k] - t * Lw[k];
+        q[1] = yf;
+        for (int k = 0; k < 3; k++) S[k] = V[k][0] * q[0] + V[k][1] * q[1] + V[k][2] * q[2];
+        float pz = 1.0f / (1.0f - 0.10f * S[2]);
+        P[i][0] = cx + S[0] * sc * pz; P[i][1] = cy - S[1] * sc * pz;
+    }
+    int idx[12], n = 0;                                          /* convex hull (monotone chain) */
+    for (int i = 0; i < 12; i++) idx[i] = i;
+    for (int i = 1; i < 12; i++) { int v = idx[i], j = i - 1; while (j >= 0 && (P[idx[j]][0] > P[v][0] || (P[idx[j]][0] == P[v][0] && P[idx[j]][1] > P[v][1]))) { idx[j + 1] = idx[j]; j--; } idx[j + 1] = v; }
+    int H[24];
+    for (int i = 0; i < 12; i++) { while (n >= 2) { float *a = P[H[n - 2]], *b = P[H[n - 1]], *c = P[idx[i]]; if ((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]) <= 0) n--; else break; } H[n++] = idx[i]; }
+    for (int i = 10, lo = n + 1; i >= 0; i--) { while (n >= lo) { float *a = P[H[n - 2]], *b = P[H[n - 1]], *c = P[idx[i]]; if ((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]) <= 0) n--; else break; } H[n++] = idx[i]; }
+    n--;
+    if (n < 3) return;
+    float gx = 0, gy = 0;
+    for (int i = 0; i < n; i++) { gx += P[H[i]][0]; gy += P[H[i]][1]; }
+    gx /= n; gy /= n;
+    float hf = hopw / 0.7f; hf = hf < 0 ? 0 : hf > 1 ? 1 : hf;      /* 0 = on the floor, 1 = at the top of the hop */
+    const int L = 7;
+    float total = 0.40f * (1.0f - 0.55f * hf), grow = 0.10f + 0.30f * hf;
+    for (int l = 0; l < L; l++) {
+        float u = (float)l / (L - 1), k = 1.0f + grow * (1.0f - u);
+        col c = C(0, 0, 0, total * 1.5f / L);
+        for (int i = 0; i < n; i++) {
+            float *a = P[H[i]], *b = P[H[(i + 1) % n]];
+            tri(gx, gy, gx + (a[0] - gx) * k, gy + (a[1] - gy) * k, gx + (b[0] - gx) * k, gy + (b[1] - gy) * k, c);
+        }
+    }
+    blob(gx, gy, sc * 0.45f, C(0, 0, 0, 0.22f * (1.0f - 0.8f * hf)));   /* contact darkening under the middle */
+}
+static void dice_render(float cx, float cy, float s, int interactive) {
+    dice_step();
+    int hv = interactive ? hit(cx - s * 1.6f, cy - s * 1.8f, s * 3.2f, s * 3.6f) : 0;
+    float sc0 = s * 1.32f * (hv && !dice_roll ? 1.14f : 1.0f);
+    float hop = dice_roll ? fabsf(sinf(dice_since * 9.0f)) * s * 0.9f * dice_hop : 0;
+
+    float V[3][3], M[3][3];
+    dice_view(V); m3_mul(M, V, dice_Rm);
+
+    float py = cy - hop;
+    dice_shadow(cx, cy, sc0, hop / sc0, dice_Rm, V);
+    float PX[12][3];
+    for (int i = 0; i < 12; i++) for (int k = 0; k < 3; k++) PX[i][k] = M[k][0] * D20.v[i][0] + M[k][1] * D20.v[i][1] + M[k][2] * D20.v[i][2];
+    const float lx = -0.40f, ly = 0.70f, lz = 0.59f;
+    float hx = lx, hy = ly, hz = lz + 1.0f, hl = sqrtf(hx * hx + hy * hy + hz * hz); hx /= hl; hy /= hl; hz /= hl;   /* highlight half vector */
+    struct { float x[3], y[3]; float sh; int v; } fc[20];
+    col gold = mix(VC[0], C(1.0f, 0.86f, 0.55f, 1), 0.70f);
+    for (int f = 0; f < 20; f++) {
+        float n[3], u[3], w[3];
+        for (int k = 0; k < 3; k++) {
+            n[k] = M[k][0] * D20.n[f][0] + M[k][1] * D20.n[f][1] + M[k][2] * D20.n[f][2];
+            u[k] = M[k][0] * D20.u[f][0] + M[k][1] * D20.u[f][1] + M[k][2] * D20.u[f][2];
+            w[k] = M[k][0] * D20.w[f][0] + M[k][1] * D20.w[f][1] + M[k][2] * D20.w[f][2];
+        }
+        fc[f].v = n[2] > 0.02f;
+        if (!fc[f].v) continue;
+        float dl = n[0] * lx + n[1] * ly + n[2] * lz, nh = n[0] * hx + n[1] * hy + n[2] * hz;
+        float sh = 0.28f + 0.72f * (dl > 0 ? dl : 0), spec = nh > 0 ? powf(nh, 26.0f) : 0;
+        fc[f].sh = sh;
+        for (int c = 0; c < 3; c++) {
+            float pz = 1.0f / (1.0f - 0.10f * PX[D20.tri[f][c]][2]);
+            fc[f].x[c] = cx + PX[D20.tri[f][c]][0] * sc0 * pz; fc[f].y[c] = py - PX[D20.tri[f][c]][1] * sc0 * pz;
+        }
+        col body = mix(C(0.05f, 0.06f, 0.15f, 0.98f), mix(C(0.22f, 0.20f, 0.52f, 0.98f), VC[0], 0.25f), sh);
+        body = mix(body, C(1, 1, 1, 0.98f), spec * 0.55f);
+        tri(fc[f].x[0], fc[f].y[0], fc[f].x[1], fc[f].y[1], fc[f].x[2], fc[f].y[2], body);
+        float gx = (fc[f].x[0] + fc[f].x[1] + fc[f].x[2]) / 3, gy = (fc[f].y[0] + fc[f].y[1] + fc[f].y[2]) / 3, q = 0.80f, ix[3], iy[3];
+        for (int c = 0; c < 3; c++) { ix[c] = gx + (fc[f].x[c] - gx) * q; iy[c] = gy + (fc[f].y[c] - gy) * q; }   /* inset facet: a gem-like bevel */
+        col inner = mix(body, mix(C(0.45f, 0.50f, 0.95f, 0.98f), VC[0], 0.3f), 0.20f + 0.20f * sh);
+        tri(ix[0], iy[0], ix[1], iy[1], ix[2], iy[2], inner);
+    }
+    set_additive(1);                                          /* glow, number engraving and edges */
+    blob(cx, py, s * 1.7f, alpha(VC[0], 0.10f + 0.16f * dice_hop + (hv ? 0.10f : 0.0f)));
+    for (int f = 0; f < 20; f++) {
+        if (!fc[f].v) continue;
+        float n[3], u[3], w[3], P[3];
+        for (int k = 0; k < 3; k++) {
+            n[k] = M[k][0] * D20.n[f][0] + M[k][1] * D20.n[f][1] + M[k][2] * D20.n[f][2];
+            u[k] = M[k][0] * D20.u[f][0] + M[k][1] * D20.u[f][1] + M[k][2] * D20.u[f][2];
+            w[k] = M[k][0] * D20.w[f][0] + M[k][1] * D20.w[f][1] + M[k][2] * D20.w[f][2];
+            P[k] = n[k] * 0.795f;                                       /* centre of the face (inradius of the unit icosahedron) */
+        }
+        float xy[8] = { fc[f].x[0], fc[f].y[0], fc[f].x[1], fc[f].y[1], fc[f].x[2], fc[f].y[2], fc[f].x[0], fc[f].y[0] };
+        polyline(xy, 4, 0.9f, 3.0f, alpha(mix(VC[0], C(1, 1, 1, 1), 0.35f), 0.25f + 0.55f * fc[f].sh));
+        float vis = n[2] > 0.15f ? 1.0f : (n[2] - 0.02f) / 0.13f;
+        if (sc0 > 30) d20_number(D20.num[f], P, u, w, 0.30f, sc0, cx, py, 0.5f + 0.012f * sc0, alpha(gold, (0.45f + 0.55f * fc[f].sh) * vis), 0);
+    }
+    set_additive(0);
+    if (interactive && !dice_roll && !SDL_AtomicGet(&job.state) && clicked(cx - s * 1.6f, cy - s * 1.8f, s * 3.2f, s * 3.6f)) { hvsc_dice(); click = 0; }
+}
+static void draw_dice(float cx, float cy, float s) { dice_render(cx, cy, s, 1); }
+
+/* While a random module is being fetched the dice dances over the whole screen, big: it flies a loop that covers the screen, tumbling and
+ * hopping, on a dimmed screen. It grows in when the roll starts and shrinks away when the module has arrived (it settles on a face). */
+static float dice_big;
+static void draw_dice_big(float W, float H) {
+    float dt = (float)g_dt > 0.1f ? 0.1f : (float)g_dt;
+    dice_big += ((dice_roll ? 1.0f : 0.0f) - dice_big) * (dt * 5 > 1 ? 1 : dt * 5);
+    if (dice_big < 0.02f) return;
+    dice_step();
+    float m = W < H ? W : H, s = 0.15f * m * dice_big, t = dice_t;
+    rect(0, 0, W, H, C(0.02f, 0.03f, 0.07f, 0.55f * dice_big));
+    float ax = W * 0.5f - s * 1.9f, ay = H * 0.5f - s * 2.2f;
+    if (ax < 0) ax = 0;
+    if (ay < 0) ay = 0;
+    float cx = W * 0.5f + ax * sinf(0.95f * t + 0.5f * sinf(0.37f * t)), cy = H * 0.5f + ay * sinf(1.35f * t + 1.0f);
+    dice_render(cx, cy, s, 0);
+}
+
+static void hvsc_dice(void) {                /* the roll: a random tune of MUSICIANS/ from the song length database, fetched and played like a clicked one */
+    char rel[600];
+    int r = hvsc_random_musician(rel, sizeof rel);
+    if (r != 1) { snprintf(toast_txt, sizeof toast_txt, r < 0 ? "HVSC list is loading ..." : "No random tune here"); toast_t = 2.0f; return; }
+    browse = 0; fav_mode = 0; list_follow = 1; g_plopen = 1;      /* show the PLAYLIST: the tune lands there and is selected */
+    dice_start();
+    job_start(1, rel);
+}
+
+/* RND chip next to the dice: the random mode (see rnd_next): the end of a tune and the next button draw a new random tune of the composers area */
+static void draw_rnd_chip(float x, float y, float w) {
+    const float h = 22;
+    int hv = hit(x, y, w, h);
+    rrect(x, y, w, h, 7, CARD);
+    rrect(x, y, w, h, 7, alpha(g_rnd ? VC[0] : (hv ? VC[2] : EDGE), g_rnd ? 0.32f : 0.30f));
+    text(x + (w - text_width("RND", 11)) / 2, y + 5.5f, 11, g_rnd ? TXT : DIM, "RND");
+    if (clicked(x, y, w, h)) {
+        g_rnd = !g_rnd; pf.want = 0; u64_save();
+        snprintf(toast_txt, sizeof toast_txt, g_rnd ? "Random mode on" : "Random mode off"); toast_t = 1.8f;
+        click = 0;
+    }
+}
+
 static void draw_sidebar(float x, float y, float w, float h) {
     sb_tap = 0; sb_pressed = 0;
     const int touch = g_portrait || g_mobile;        /* touch: drag scrolls, a tap (no drag) selects */
@@ -2412,6 +2759,7 @@ static void draw_sidebar(float x, float y, float w, float h) {
         {
             char vb[96];
             snprintf(vb, sizeof vb, "ngSid %s  \xb7  NextGenSid", NGSID_VERSION);
+            if (18 + text_width(vb, 11) > w - 54) snprintf(vb, sizeof vb, "ngSid %s", NGSID_VERSION);       /* the dice sits at the right: the long form only when it fits */
             text(x + 18, y + h - 28, 11, FAINT, vb);
             if (SDL_AtomicGet(&upd_state) == 2 && !browse) {
                 char ub[96];
@@ -2870,6 +3218,10 @@ static void draw_ui_duo(const vis_t *vs, double t, double dt) {
 #endif
 }
 static void draw_ui(const vis_t *vs, double t, double dt) {
+    g_dt = dt; g_fid++;
+    { static int tr = -1; if (tr < 0) { tr = getenv("NGSID_TEST_RND") ? 1 : 0; if (tr) g_rnd = 1; } }      /* test hook: the random mode is on */
+    { static int test_dice = -1; if (test_dice < 0) test_dice = getenv("NGSID_TEST_DICE") ? 1 : 0;       /* test hook: roll the dice as soon as the song length database is there */
+      if (test_dice == 1 && hvsc_songlen_state() == 1) { test_dice = 2; if (getenv("NGSID_TEST_DICE")[0] == '2') dice_start(); else hvsc_dice(); } }      /* 2: only the roll, for ever (timing) */
     float W = view_w, H = view_h;
     int vol_changed = 0;
     (void)dt;
@@ -3201,6 +3553,9 @@ static void draw_ui(const vis_t *vs, double t, double dt) {
                 click = 0;
             }
         }
+        const float dx = bx + bw - 22 - 170 - 44 - 112 - 52;
+        draw_dice(dx, cy, 13.0f);                                    /* the dice, left of SETUP: a click draws a random tune from the composers area of the HVSC */
+        draw_rnd_chip(dx - 24 - 40, cy - 11, 38);                    /* RND: a new random tune at the end of each tune */
 #if U64_OK
         {   float gx = bx + bw - 22 - 170 - 44 - 112, gs = 34; int gh = hit(gx, cy - gs / 2, gs + 62, gs);       /* the setup: three sliders and its name */
             text(gx + gs + 8, cy - 7, 12, gh ? TXT : DIM, "SETUP");
@@ -3210,8 +3565,10 @@ static void draw_ui(const vis_t *vs, double t, double dt) {
             if (clicked(gx, cy - gs / 2, gs + 62, gs)) { opt_show(0); click = 0; }
         }
 #endif
-        text(bx + 190, cy - 16, 11, FAINT, "Space pause  \xb7  Left/Right song  \xb7  Up/Down file");
-        text(bx + 190, cy + 2, 11, FAINT, "1-4 mute voice/digi  \xb7  +/- volume  \xb7  F fullscreen  \xb7  Esc quit");
+        if (bx + 190 + text_width("1-4 mute voice/digi  \xb7  +/- volume  \xb7  F fullscreen  \xb7  Esc quit", 11) + 14 < dx - 24 - 40) {      /* the help only where it does not run into RND and the dice */
+            text(bx + 190, cy - 16, 11, FAINT, "Space pause  \xb7  Left/Right song  \xb7  Up/Down file");
+            text(bx + 190, cy + 2, 11, FAINT, "1-4 mute voice/digi  \xb7  +/- volume  \xb7  F fullscreen  \xb7  Esc quit");
+        }
         float vx = bx + bw - 22 - 170, vyb = cy - 3;
         text(vx - 44, cy - 9, 12, DIM, "VOL");
         rrect(vx, vyb, 170, 6, 3, alpha(FAINT, 0.4f));
@@ -3815,7 +4172,7 @@ static void iter(void) {
         if (u64_err) { u64_err = 0; snprintf(toast_txt, sizeof toast_txt, "C64 Ultimate: no answer"); toast_t = 3.0f; }
 #if defined(__APPLE__) && TARGET_OS_IPHONE
         ios_media_sync();
-        if (g_bg) { job_poll(); SDL_Delay(100); return; }   /* in the background: no drawing, the sound goes on (and a tune fetched for CarPlay / the next button starts) */
+        if (g_bg) { job_poll(); rnd_poll(); SDL_Delay(100); return; }   /* in the background: no drawing, the sound goes on (and a tune fetched for CarPlay / the next button starts) */
 #endif
 #if defined(__APPLE__) && TARGET_OS_OSX
         mac_media_sync();
@@ -3934,6 +4291,7 @@ static void iter(void) {
         }
 #endif
         job_poll();
+        rnd_poll();
         Uint64 now = SDL_GetPerformanceCounter();
         double dt = (double)(now - tlast) / freq;
         tlast = now;
@@ -3995,6 +4353,7 @@ static void iter(void) {
         gfx_set_texture(fonttex);
         draw_ui(&snap, (double)(now - t0) / freq, dt);
         c64d_header_flush();                                           /* the header C64 on top of everything (it may reach over the border of the card) */
+        draw_dice_big(view_w, view_h);                                    /* while a random tune is fetched: the die dances over the whole screen, in front of the C64 too */
 #if defined(__APPLE__) && TARGET_OS_TV
         tv_ctx_draw(view_w, view_h);
 #endif

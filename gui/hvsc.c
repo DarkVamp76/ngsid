@@ -466,6 +466,7 @@ static int hexn(int c) { return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <
 
 #ifdef __EMSCRIPTEN__
 int hvsc_songlen_state(void) { return 1; }
+int hvsc_random_musician(char *rel, size_t cap) { (void)rel; (void)cap; return 0; }
 void hvsc_songlen_start(void) {}
 int hvsc_songlen(const unsigned char md5[16], char *out, size_t cap) {
     char hex[33], tmp[] = "/tmp/ngsid-hvsc-len.txt";
@@ -486,6 +487,7 @@ int hvsc_songlen(const unsigned char md5[16], char *out, size_t cap) {
 #include <pthread.h>
 typedef struct { unsigned char md5[16]; uint32_t off; } sl_rec;
 static char *sl_text;                    /* the file, kept: the records point into it */
+static size_t sl_len;                    /* its length */
 static sl_rec *sl_recs;
 static size_t sl_n;
 static volatile int sl_ready;            /* set once, after the table is complete */
@@ -556,7 +558,7 @@ static void *sl_thread(void *ud) {
     fclose(f);
     t[n] = 0;
     if (sl_parse(t, (size_t)n)) { free(t); return NULL; }
-    sl_text = t;
+    sl_text = t; sl_len = (size_t)n;
     __sync_synchronize();
     sl_ready = 1;
     return NULL;
@@ -568,6 +570,27 @@ void hvsc_songlen_start(void) {
     started = 1;
     pthread_t th;
     if (!pthread_create(&th, NULL, sl_thread, NULL)) pthread_detach(th);
+}
+
+int hvsc_random_musician(char *rel, size_t cap) {
+    if (!sl_ready || !sl_len) return -1;
+    __sync_synchronize();
+    static unsigned long long s;
+    if (!s) s = ((unsigned long long)time(NULL) * 6364136223846793005ULL) ^ (unsigned long long)clock() ^ 0x9E3779B97F4A7C15ULL;
+    for (int tries = 0; tries < 4; tries++) {
+        s ^= s << 13; s ^= s >> 7; s ^= s << 17;
+        size_t o = (size_t)(s % sl_len);
+        while (o < sl_len && sl_text[o]) o++;               /* the end of this line (every line ends in a NUL) */
+        o++;
+        for (int k = 0; k < 600 && o < sl_len; k++) {       /* the next comment line "; /MUSICIANS/....sid" */
+            const char *l = sl_text + o;
+            size_t ll = strlen(l), e = ll;
+            while (e && (l[e - 1] == '\r' || l[e - 1] == ' ')) e--;
+            if (e > 17 && !strncmp(l, "; /MUSICIANS/", 13) && !strncmp(l + e - 4, ".sid", 4)) { snprintf(rel, cap, "%.*s", (int)(e - 3), l + 3); return 1; }
+            o += ll + 1;
+        }
+    }
+    return 0;
 }
 
 int hvsc_songlen(const unsigned char md5[16], char *out, size_t cap) {

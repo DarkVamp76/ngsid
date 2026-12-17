@@ -31,6 +31,10 @@ void hvsc_web_prefetch(const char *kind, const char *path);   /* asynchronous re
 int hvsc_web_ready(const char *kind, const char *path);       /* 1 when that request has finished (or none is running) */
 #endif
 
+/* A random tune of the composers area (MUSICIANS/) from the song length database: path relative to the collection root into rel.
+ * 1 = ok, -1 = the database is not (yet) there, 0 = none found. Web: 0 (no database in the browser). */
+int hvsc_random_musician(char *rel, size_t cap);
+
 /* Web build only: resolve a HVSC database id (hvsc.c64.org) to its path. 0 = ok, else -1. */
 int hvsc_resolve_id(int id, char *path, size_t cap);
 

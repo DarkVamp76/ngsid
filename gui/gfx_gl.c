@@ -1,18 +1,23 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* gfx_gl.c - OpenGL backend of gfx.h: OpenGL 3.3 core on the desktop (loaded at run time via SDL_GL_GetProcAddress), OpenGL ES 3 in the browser and on iOS. */
 #include "gfx.h"
+#include "ngos.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <math.h>
 #ifdef __APPLE__
 #include <TargetConditionals.h>
 #endif
-#if defined(__EMSCRIPTEN__) || (defined(__APPLE__) && TARGET_OS_IPHONE)
+#if defined(__EMSCRIPTEN__) || (NG_IOS)
 #define NG_GLES 1                      /* OpenGL ES 3: the browser and iOS */
 #endif
 
 /* ================================================================== OpenGL loader */
 #ifdef __EMSCRIPTEN__
+#include <GLES3/gl3.h>
+static int gl_load(void) { return 0; }
+#define GLSL_VERSION "#version 300 es\nprecision highp float;\nprecision highp int;\n"
+#elif defined(__ANDROID__)
 #include <GLES3/gl3.h>
 static int gl_load(void) { return 0; }
 #define GLSL_VERSION "#version 300 es\nprecision highp float;\nprecision highp int;\n"
@@ -54,6 +59,7 @@ typedef long GLintptr;
 #define GL_TRIANGLES 4
 #define GL_ARRAY_BUFFER 0x8892
 #define GL_DYNAMIC_DRAW 0x88E8
+#define GL_STREAM_DRAW 0x88E0
 #define GL_VERTEX_SHADER 0x8B31
 #define GL_FRAGMENT_SHADER 0x8B30
 #define GL_COMPILE_STATUS 0x8B81
@@ -141,7 +147,7 @@ GLFUNCS(X)
 static int gl_load(void) {
 #define X(ret, name, args) \
     name = (ret(*) args)SDL_GL_GetProcAddress(#name); \
-    if (!name) { fprintf(stderr, "missing OpenGL function %s\n", #name); return -1; }
+    if (!name) { NG_ERR("missing OpenGL function %s\n", #name); return -1; }
     GLFUNCS(X)
 #undef X
     return 0;
@@ -209,7 +215,7 @@ static int gl_compile(GLenum type, const char *src) {
     if (!ok) {
         char log[1024];
         glGetShaderInfoLog(sh, sizeof log, NULL, log);
-        fprintf(stderr, "shader error: %s\n", log);
+        NG_ERR("shader error: %s\n", log);
         return 0;
     }
     return (int)sh;
@@ -217,7 +223,7 @@ static int gl_compile(GLenum type, const char *src) {
 
 int gfx_init(SDL_Window *win, int max_vtx) {
     ctx = SDL_GL_CreateContext(win);
-    if (!ctx) { fprintf(stderr, "OpenGL 3.3 context: %s\n", SDL_GetError()); return -1; }
+    if (!ctx) { NG_ERR("OpenGL 3.3 context: %s\n", SDL_GetError()); return -1; }
     if (gl_load()) return -1;
     SDL_GL_SetSwapInterval(1);
 
@@ -228,7 +234,7 @@ int gfx_init(SDL_Window *win, int max_vtx) {
     glLinkProgram(prog);
     GLint lk = 0;
     glGetProgramiv(prog, GL_LINK_STATUS, &lk);
-    if (!lk) { char log[1024]; glGetProgramInfoLog(prog, sizeof log, NULL, log); fprintf(stderr, "link: %s\n", log); return -1; }
+    if (!lk) { char log[1024]; glGetProgramInfoLog(prog, sizeof log, NULL, log); NG_ERR("link: %s\n", log); return -1; }
     u_res = glGetUniformLocation(prog, "res");
     u_pxs = glGetUniformLocation(prog, "pxs");
     u_tex = glGetUniformLocation(prog, "tex");
@@ -298,7 +304,7 @@ void gfx_set_additive(int on) { glBlendFunc(GL_SRC_ALPHA, on ? GL_ONE : GL_ONE_M
 
 void gfx_draw(const gfx_vtx *v, int n) {
     if (n <= 0) return;
-    glBufferSubData(GL_ARRAY_BUFFER, 0, (GLsizeiptr)((size_t)n * sizeof(gfx_vtx)), v);
+    glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)((size_t)n * sizeof(gfx_vtx)), v, GL_STREAM_DRAW);   /* a fresh store per draw: glBufferSubData into the big buffer makes the Mali driver copy all of it (1-6 ms per draw) */
     glDrawArrays(GL_TRIANGLES, 0, n);
 }
 
@@ -389,7 +395,7 @@ gfx_tex *gfx_target_create(int w, int h) {
     glGenFramebuffers(1, &t->fbo); glBindFramebuffer(GL_FRAMEBUFFER, t->fbo);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, t->id, 0);
     glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, t->depth);
-    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) { fprintf(stderr, "render target incomplete\n"); }
+    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) { NG_ERR("render target incomplete\n"); }
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     return t;
 }
@@ -400,7 +406,7 @@ void gfx_c64_render(gfx_tex *target, const float *mvp, const float *mv, gfx_mesh
         GLuint vs = (GLuint)gl_compile(GL_VERTEX_SHADER, C64_VS), fs = (GLuint)gl_compile(GL_FRAGMENT_SHADER, C64_FS);
         glAttachShader(c64_prog, vs); glAttachShader(c64_prog, fs); glLinkProgram(c64_prog);
         GLint ok = 0; glGetProgramiv(c64_prog, GL_LINK_STATUS, &ok);
-        if (!ok) { char log[1024]; glGetProgramInfoLog(c64_prog, sizeof log, NULL, log); fprintf(stderr, "c64 link: %s\n", log); }
+        if (!ok) { char log[1024]; glGetProgramInfoLog(c64_prog, sizeof log, NULL, log); NG_ERR("c64 link: %s\n", log); }
         c64_mvp = glGetUniformLocation(c64_prog, "mvp"); c64_mv = glGetUniformLocation(c64_prog, "mv");
         c64_umode = glGetUniformLocation(c64_prog, "umode"); c64_utex = glGetUniformLocation(c64_prog, "tex"); c64_uled = glGetUniformLocation(c64_prog, "uled"); c64_upts = glGetUniformLocation(c64_prog, "upts");
     }

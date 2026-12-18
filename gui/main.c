@@ -23,6 +23,7 @@
 #include "c64img_data.h"
 #include "icon_data.h"
 #include "hvsc.h"
+#include "ngos.h"
 #include "gfx.h"
 #include "version.h"
 
@@ -30,7 +31,7 @@
 #ifdef __APPLE__
 #include <TargetConditionals.h>
 #endif
-#if defined(__EMSCRIPTEN__) || (defined(__APPLE__) && TARGET_OS_IPHONE)
+#if defined(__EMSCRIPTEN__) || (NG_IOS)
 #define NG_GLES 1                      /* OpenGL ES 3: the browser and iOS */
 #endif
 #ifdef __EMSCRIPTEN__
@@ -48,7 +49,7 @@
 #include <sys/stat.h>
 #if defined(_WIN32)
 #include "win.h"
-#elif !defined(__EMSCRIPTEN__) && !defined(__APPLE__)
+#elif !defined(__EMSCRIPTEN__) && !defined(__APPLE__) && !defined(__ANDROID__)
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <poll.h>
@@ -58,7 +59,7 @@
 
 
 static int g_launch_bg;                    /* iOS: the app was started in the background: no tune starts by itself until it comes to the foreground or gets a play command */
-#if defined(__APPLE__) && TARGET_OS_IPHONE
+#if NG_IOS
 /* iOS app glue (ios_glue.m in the private app repo): SDL2 has no safe-area API */
 int ios_safe_insets(SDL_Window *win, float *l, float *t, float *r, float *b);
 #if defined(__APPLE__) && TARGET_OS_TV
@@ -137,7 +138,7 @@ static int g_duo;                      /* iPhone Duo opened: two pages, the list
 static float g_ox, g_oy;               /* the right page is drawn with this offset in x (the left one at 0); Apple TV: everything is moved by the free margin; elsewhere they stay 0 */
 static int tv_inset_px[4];                         /* Apple TV: the free margin in pixels (left, top, right, bottom) */
 static float g_tvi_l, g_tvi_t, g_tvi_r, g_tvi_b;   /* Apple TV: the free margin in view units (the background goes to the edge, the cards keep this distance) */
-#if defined(__APPLE__) && TARGET_OS_IPHONE
+#if NG_IOS
 #define GFX_OX g_ox
 #define GFX_OY g_oy
 #else
@@ -490,12 +491,12 @@ static void tm_seg(const char *name, double lo, double hi) {
         for (int j = 0; j < tm_nm; j++) { double x = tm_flash[i] - tm_mic[j]; if (fabs(x) < fabs(bd)) { bd = x; bj = j; } }   /* the beats are 2 s apart: +-1 s is unambiguous */
         if (bj >= 0 && fabs(bd) < 1.0) d[n++] = bd * 1000.0;
     }
-    if (n < 1) { fprintf(stderr, "SYNC %s: no pairs\n", name); return; }
+    if (n < 1) { NG_ERR("SYNC %s: no pairs\n", name); return; }
     for (int i = 0; i < n; i++) for (int j = i + 1; j < n; j++) if (d[j] < d[i]) { double t = d[i]; d[i] = d[j]; d[j] = t; }
-    fprintf(stderr, "SYNC %s: picture later than sound by %.0f ms (median of %d, spread %.0f..%.0f)\n", name, d[n / 2], n, d[0], d[n - 1]);
+    NG_ERR("SYNC %s: picture later than sound by %.0f ms (median of %d, spread %.0f..%.0f)\n", name, d[n / 2], n, d[0], d[n - 1]);
 }
 static void tm_report(void) {
-    fprintf(stderr, "SYNC: %d flashes, %d sound onsets, lead %d ms\n", (int)tm_nf, (int)tm_nm, u64_lead_ms);
+    NG_ERR("SYNC: %d flashes, %d sound onsets, lead %d ms\n", (int)tm_nf, (int)tm_nm, u64_lead_ms);
     double end = tm_now() + 1;
     if (tm_pause_at > 0) { tm_seg("before the pause", tm_t0 + 4.0, tm_pause_at); tm_seg("after resume", tm_resume_at + 4.0, end); }
     else tm_seg("whole run", tm_t0 + 4.0, end);
@@ -521,8 +522,8 @@ static void tm_start(void) {
     if (!getenv("NGSID_TEST_MIC")) return;
     SDL_AudioSpec want, have; SDL_zero(want); want.freq = 48000; want.format = AUDIO_S16SYS; want.channels = 1; want.samples = 256; want.callback = tm_cb;
     SDL_AudioDeviceID d = SDL_OpenAudioDevice(NULL, 1, &want, &have, 0);
-    if (!d) { fprintf(stderr, "SYNC: no microphone: %s\n", SDL_GetError()); return; }
-    tm_on = 1; tm_t0 = tm_now(); SDL_PauseAudioDevice(d, 0); fprintf(stderr, "SYNC: microphone open (%d Hz)\n", have.freq);
+    if (!d) { NG_ERR("SYNC: no microphone: %s\n", SDL_GetError()); return; }
+    tm_on = 1; tm_t0 = tm_now(); SDL_PauseAudioDevice(d, 0); NG_ERR("SYNC: microphone open (%d Hz)\n", have.freq);
 }
 
 /* Mute mask: voice N of every SID, and the digi channel (bit 3). */
@@ -648,7 +649,7 @@ static int tune_load(const char *path, int song, tune_t **out_info) {
     g_xf_old = NULL; g_xf_left = 0;
     if (old && old->e && t->e && g_xfade && !u64_on && SDL_GetTicks() < g_xf_want_until && g_dev) {       /* the end of a tune: the old engine plays on while the new one fades in */
         g_xf_old = old; g_xf_total = g_xf_left = XFADE_MS * g_rate / 1000; old = NULL;
-        if (getenv("NGSID_TEST_LEN_MS")) fprintf(stderr, "XFADE start %u\n", SDL_GetTicks());
+        if (getenv("NGSID_TEST_LEN_MS")) NG_ERR("XFADE start %u\n", SDL_GetTicks());
     }
     g_xf_want_until = 0;
     g_tune = t;
@@ -1116,7 +1117,7 @@ static void song_end_check(void) {
         tune_t *o = g_xf_old; g_xf_old = NULL;
         if (g_dev) SDL_UnlockAudioDevice(g_dev);
         tune_free(o);
-        if (getenv("NGSID_TEST_LEN_MS")) fprintf(stderr, "XFADE end %u\n", SDL_GetTicks());
+        if (getenv("NGSID_TEST_LEN_MS")) NG_ERR("XFADE end %u\n", SDL_GetTicks());
     }
     tune_t *t = g_tune;
     if (!t || !t->e || g_paused || t->advanced || SDL_AtomicGet(&job.state)) return;
@@ -2116,7 +2117,7 @@ static void opt_key(const SDL_Event *e) {
     }
     if (k == SDLK_o || k == SDLK_RETURN) opt_open = 0;
 }
-#if defined(__APPLE__) && TARGET_OS_IPHONE
+#if NG_IOS
 #define OPT_T(short_, long_) short_
 #else
 #define OPT_T(short_, long_) long_
@@ -2222,7 +2223,7 @@ static void draw_options(void) {
             if (u64_started_ok()) { u64_dir_setup(); if (cur >= 0) play_index(cur, cur_song); }       /* the tune starts again in the new way */
         }
     }
-#if defined(__APPLE__) && TARGET_OS_IPHONE
+#if NG_IOS
     text(px + 26, py + H - 38, 12, FAINT, "Tap the field to type the address, Return keeps it");
 #else
     text(px + 26, py + H - 38, 12, FAINT, "Click the field to type the address, Enter keeps it, Esc closes");
@@ -2860,11 +2861,11 @@ static void draw_level_card(float x, float sy, float w, float sh) {
 
 /* ================================================================== portrait layout (phones)
  * Virtual width 440: header, voices (or orb) + digi, filter strip, spectrum + level, transport with a LIST button. */
-#if defined(__APPLE__) && (TARGET_OS_IPHONE || TARGET_OS_OSX)
+#if NG_IOS || (defined(__APPLE__) && TARGET_OS_OSX)
 /* the AirPlay button: a native view over the window (AVRoutePickerView, ios_glue.m / macos_glue.m); here only its round background is drawn and the place is remembered for the frame */
 static float g_ap_x, g_ap_y, g_ap_r; static int g_ap_seen;
 static void draw_airplay_corner(float cx, float cy, float r) {
-#if !(defined(__APPLE__) && TARGET_OS_OSX)
+#if !(defined(__APPLE__) && TARGET_OS_OSX) && !defined(__ANDROID__)
     rrect(cx - r, cy - r, 2 * r, 2 * r, r, C(0.13f, 0.18f, 0.28f, 0.92f));          /* (the Mac: no background, the symbol alone) */
 #endif
     g_ap_x = cx; g_ap_y = cy; g_ap_r = r; g_ap_seen = 1;
@@ -2935,7 +2936,7 @@ static void draw_ui_portrait(const vis_t *vs, double t, double dt) {
                 text_right(lx, hy + 44, 13, DIM, lb);
                 if (g_paused) text_right(lx - text_width(lb, 13), hy + 44, 13, VC[2], "PAUSED  \xb7  ");
             }
-#if defined(__APPLE__) && TARGET_OS_IPHONE
+#if NG_IOS
             if (!g_duo) draw_airplay_corner(M + aw - 30 - g_sa_r, hy + hh - 24, 16);     /* bottom right of the header (the Duo has it in the wide bar) */
 #else
             if (getenv("NGSID_TEST_AIRPLAY")) rrect(M + aw - 46, hy + hh - 40, 32, 32, 16, C(0.13f, 0.18f, 0.28f, 0.92f));   /* test hook: a stand-in */
@@ -3127,7 +3128,7 @@ static void draw_fps(float W, float H) {
 }
 #endif
 static void draw_duo_bar(float W, float H) {
-#if defined(__APPLE__) && TARGET_OS_IPHONE && !TARGET_OS_TV
+#if NG_IOS && !TARGET_OS_TV
     const float M = 10, BH = 64;
     float by = H - M - BH, cy = by + BH / 2, r = 20, fold = W / 2;
     card(M, by, W - 2 * M, BH, 0);
@@ -3201,7 +3202,7 @@ static void draw_ui_duo(const vis_t *vs, double t, double dt) {
         draw_fps(W, H);
         return;
     }
-#elif defined(__APPLE__) && TARGET_OS_IPHONE
+#elif NG_IOS
     const float M = 10, BAR = 64;
     float W = view_w, H = view_h, pw = W / 2, Hc = H - BAR - M;     /* the two pages touch (the fold lies between them); the wide bar below them */
     g_ox = 0;
@@ -3436,7 +3437,7 @@ static void draw_ui(const vis_t *vs, double t, double dt) {
                 if (g_paused) text_right(ax + aw - 22 - text_width(lb, 13), hy + 88, 13, VC[2], "PAUSED  \xb7  ");
             }
         }
-#if defined(__APPLE__) && TARGET_OS_IPHONE
+#if NG_IOS
         draw_airplay_corner(ax + aw - 160, hy + hh - 30, 16);      /* landscape: left of the SONG / PAUSED lines, bottom right of the header card */
 #endif
     }
@@ -3624,7 +3625,7 @@ static void c64_frame_dump(int mi, int i, int n, int dw, int dh, const char *dir
 /* ---------------------------------------------------------------- main loop (a function so it can also run in the browser) */
 #ifdef __EMSCRIPTEN__
 #define AUDIO_SAMPLES 2048
-#elif defined(__APPLE__) && TARGET_OS_IPHONE
+#elif NG_IOS
 #define AUDIO_SAMPLES 4096                         /* iOS: AirPlay and Bluetooth need larger buffers than the desktop's 1024; with the screen locked the built-in speaker stuttered at 2048 (ngPlayer uses 4096 too) */
 #else
 #define AUDIO_SAMPLES 1024
@@ -3689,7 +3690,7 @@ EMSCRIPTEN_KEEPALIVE void ng_web_add(const char *path) {
 }
 #endif
 
-#if defined(__APPLE__) && TARGET_OS_IPHONE
+#if NG_IOS
 /* The audio output after a change of the route (CarPlay cable out, Bluetooth in ...) or an interruption (call, Siri): the output of SDL does not come back by itself.
  * It is opened again (the tune goes on where it is); if the route fell back to the built-in speaker the player pauses first. A watchdog does the same when a tune should
  * be playing but the audio callback stands still. */
@@ -3717,7 +3718,7 @@ static void audio_watch(void) {
 /* Lock screen / Control Center / CarPlay: title, author, released + tune number and the position go to Now Playing when something changed (and every 15 s); the remote
  * commands (0 play, 1 pause, 2 next tune, 3 previous tune) are picked up here. */
 #endif
-#if defined(__APPLE__) && (TARGET_OS_IPHONE || TARGET_OS_OSX)
+#if NG_IOS || (defined(__APPLE__) && TARGET_OS_OSX)
 /* The cover of the lock screen / Control Center: the C64 of the chip model (6581 or 8580) in the middle of a dark square, drawn once per model (bilinear, the picture is premultiplied). */
 #define COVER_PX 512
 /* text into the cover (CPU): the glyphs of the font atlas, scaled, alpha-blended; returns nothing, y = top of the line */
@@ -3801,7 +3802,7 @@ static void ios_cover_set(int idx, const char *title, const char *by) {
     ios_media_set_cover(buf, COVER_PX, COVER_PX);
 }
 #endif
-#if defined(__APPLE__) && TARGET_OS_IPHONE
+#if NG_IOS
 /* the first tune after a start in the background: the first entry of the playlist, the last favorite, or the start tune */
 static void ios_start_idle(void) {
     if (g_tune || SDL_AtomicGet(&job.state)) return;
@@ -3938,7 +3939,7 @@ __attribute__((unused)) static int url_hvsc_path(const char *u, char *out, size_
     return 1;
 }
 #endif
-#if !defined(__EMSCRIPTEN__) && !defined(__APPLE__)
+#if !defined(__EMSCRIPTEN__) && !defined(__APPLE__) && !defined(__ANDROID__)
 /* ---- One ngSid for links: the "Open in ngSid" button of the web player opens ngsid://MUSICIANS/..., a running player takes the link over its socket (LINK <path>) ---- */
 static char g_link[768];                                             /* an HVSC path from a link, waiting for the main loop (a path ending in / is a folder) */
 #ifdef _WIN32
@@ -3997,7 +3998,7 @@ static void link_play(const char *hp0) {                             /* a tune p
 #endif
 static Uint32 *tv_menu_note;        /* Apple TV: the time of the last Menu press (see iter) */
 static void iter(void) {
-#if !defined(__EMSCRIPTEN__) && !defined(__APPLE__)
+#if !defined(__EMSCRIPTEN__) && !defined(__APPLE__) && !defined(__ANDROID__)
     ipc_poll();
     if (g_link[0]) { char hp[768]; snprintf(hp, sizeof hp, "%s", g_link); g_link[0] = 0; link_play(hp); }
 #endif
@@ -4043,7 +4044,7 @@ static void iter(void) {
                 if (mx < 16 + 288 + 16) { if (fav_mode) fav_scroll -= e.wheel.y * 3; else if (browse) br_scroll -= e.wheel.y * 3; else list_scroll -= e.wheel.y * 3; }
                 break;
             case SDL_DROPFILE: {
-#if defined(__APPLE__) && TARGET_OS_IPHONE
+#if NG_IOS
                 {   /* iOS: a link that opened the app (Universal Link https://ngsid.org/player/#/MUSICIANS/..., /t/..., or ngsid://...): play the tune / open the folder of the HVSC */
                     char hp[768];
                     if (url_hvsc_path(e.drop.file, hp, sizeof hp)) {
@@ -4164,13 +4165,13 @@ static void iter(void) {
         }
         song_end_check();
         if (u64_direct && u64_dir_overload && cur >= 0) {                /* direct mode cannot keep up (sample tune?): this tune goes through the sidplay runner */
-            fprintf(stderr, "direct mode: fallback (%s)\n", u64_dir_why); u64_dir_overload = 0; u64_direct = 0; u64_ult_only = 1; u64_dir_fell = 1; play_index(cur, cur_song); u64_dir_fell = 0;
+            NG_ERR("direct mode: fallback (%s)\n", u64_dir_why); u64_dir_overload = 0; u64_direct = 0; u64_ult_only = 1; u64_dir_fell = 1; play_index(cur, cur_song); u64_dir_fell = 0;
             snprintf(toast_txt, sizeof toast_txt, "C64 Ultimate: fast tune, SIDPLAY on the UltiSIDs"); toast_t = 3.0f;
         }
         u64_pause_sync(g_paused);
         u64_volume_sync(g_vol);
         if (u64_err) { u64_err = 0; snprintf(toast_txt, sizeof toast_txt, "C64 Ultimate: no answer"); toast_t = 3.0f; }
-#if defined(__APPLE__) && TARGET_OS_IPHONE
+#if NG_IOS
         ios_media_sync();
         if (g_bg) { job_poll(); rnd_poll(); SDL_Delay(100); return; }   /* in the background: no drawing, the sound goes on (and a tune fetched for CarPlay / the next button starts) */
 #endif
@@ -4182,7 +4183,7 @@ static void iter(void) {
         gfx_drawable_size(win, &dw, &dh);
         int fdw = dw, fdh = dh, vpx = 0, vpy = 0;           /* the whole framebuffer; dw/dh become the part the UI is laid out in */
         int dc_r = 0, dc_b = 0;                              /* iPhone Duo closed: the right inset (status column) and the part of the bottom inset the layout may use */
-#if defined(__APPLE__) && TARGET_OS_IPHONE
+#if NG_IOS
 #if TARGET_OS_TV
         g_duo = ww > wh;                                                  /* Apple TV: always the two pages (browser left, player right, 16:9) */
 #else
@@ -4224,7 +4225,7 @@ static void iter(void) {
             if ((float)dh / 860.0f < view_scale) view_scale = (float)dh / 860.0f;
             if (view_scale < 0.5f) view_scale = 0.5f;
         }
-#if defined(__APPLE__) && TARGET_OS_IPHONE && !TARGET_OS_TV
+#if NG_IOS && !TARGET_OS_TV
         g_sa_r = 0;
         if (dc_r > 0 && g_portrait && !g_duo) { dw += dc_r; dh += dc_b; vpy -= dc_b; g_sa_r = (float)dc_r / view_scale; }       /* the closed Duo: the scale stays as it is, the picture runs over the status column (clock, Wi-Fi lie over it) and down to the home bar */
 #endif
@@ -4252,7 +4253,7 @@ static void iter(void) {
             lp_fired = 1; lp_on = 0; lp_swallow = 1;
             rclick = 1; rclickx = lp_x; rclicky = lp_y;
         }
-#if defined(__APPLE__) && TARGET_OS_IPHONE
+#if NG_IOS
         /* iOS: the event coordinates know nothing of the safe area: a tap is where the pointer is now (mx, my, already in view units) */
         if (click) { clickx = (int)mx; clicky = (int)my; }
         if (opt_click) { opt_cx = (int)mx; opt_cy = (int)my; }                  /* the same for the options menu */
@@ -4299,7 +4300,7 @@ static void iter(void) {
 
         static vis_t snap;
         static float out_lat;                                          /* the latency of the output route (ms), asked twice a second */
-#if defined(__APPLE__) && TARGET_OS_IPHONE
+#if NG_IOS
         { static Uint32 lt; if (!lt || SDL_GetTicks() - lt > 500) { lt = SDL_GetTicks(); out_lat = ios_output_latency_ms(); } }
 #endif
 #ifdef __EMSCRIPTEN__
@@ -4323,7 +4324,7 @@ static void iter(void) {
         if (g_hist && g_hist_n > 0 && out_lat > 30) {                    /* the state of the block that is heard now */
             static uint64_t shown;
             uint64_t back = (uint64_t)(out_lat * (float)g_rate / 1000.0f), fe = g_vis.frames;
-#if defined(__APPLE__) && TARGET_OS_IPHONE
+#if NG_IOS
             {   /* a callback renders a whole buffer at once (4096 frames: the newest frame jumps 11 times a second); what is at the speaker is the start of the buffer
                  * before it and moves on with the time until the next callback */
                 double el = (double)(SDL_GetPerformanceCounter() - g_cb_time) / (double)SDL_GetPerformanceFrequency() * (double)g_rate;
@@ -4386,7 +4387,7 @@ static void iter(void) {
             save_screenshot(shot, dw, dh);
             running = 0;
         }
-#if defined(__APPLE__) && (TARGET_OS_IPHONE || TARGET_OS_OSX)
+#if NG_IOS || (defined(__APPLE__) && TARGET_OS_OSX)
         {   /* the AirPlay button: view units -> points (vpx / vpy is in pixels, GL counts the bottom inset as y) */
             int show = g_ap_seen && ww > 0 && wh > 0;
             if (show) ios_airplay_place(win, (((float)vpx + g_ap_x * view_scale) * ww / fdw), ((((float)(fdh - dh - vpy)) + g_ap_y * view_scale) * wh / fdh), 2 * g_ap_r * view_scale * ww / fdw, 1);
@@ -4419,6 +4420,12 @@ int main(int argc, char **argv) {
 #ifdef _WIN32
     win_env_init();                                   /* HOME, XDG_CONFIG_HOME, XDG_CACHE_HOME from the Windows user folders */
 #endif
+#ifdef __ANDROID__
+    {   /* Android has no HOME: the internal storage of the app holds the HVSC cache, the favorites and the C64 Ultimate setup */
+        const char *ip = SDL_AndroidGetInternalStoragePath(); char cp[1100];
+        if (ip) { setenv("HOME", ip, 1); snprintf(cp, sizeof cp, "%s/cache", ip); setenv("XDG_CACHE_HOME", cp, 1); snprintf(cp, sizeof cp, "%s/config", ip); setenv("XDG_CONFIG_HOME", cp, 1); }
+    }
+#endif
     ngsid_config_default(&g_cfg);
 #if U64_OK
     { char fp[1000]; if (!fav_file(fp, sizeof fp, 0)) { char *sl = strrchr(fp, '/'); if (sl) *sl = 0; u64_configure(fp); } else u64_configure(NULL); engine_set_filter6581(g_resid_filter); }
@@ -4439,13 +4446,13 @@ int main(int argc, char **argv) {
                    "       [--no-update-check] [--version]\n"
                    "       [--screenshot out.bmp [--frames N]] [file.sid|dir|ngsid://PATH ...]\n", argv[0]);
             return 0;
-        } else if (argv[i][0] == '-' && argv[i][1]) { fprintf(stderr, "unknown option %s\n", argv[i]); return 2; }
-#if !defined(__EMSCRIPTEN__) && !defined(__APPLE__)
+        } else if (argv[i][0] == '-' && argv[i][1]) { NG_ERR("unknown option %s\n", argv[i]); return 2; }
+#if !defined(__EMSCRIPTEN__) && !defined(__APPLE__) && !defined(__ANDROID__)
         else if (url_hvsc_path(argv[i], g_link, sizeof g_link)) { if (!shot && ipc_send_link(g_link)) return 0; }        /* a link (ngsid://MUSICIANS/..., https://ngsid.org/player/#/MUSICIANS/...): a running ngSid plays it; else this one does */
 #endif
         else add_path(argv[i], 0);
     }
-#if !defined(__EMSCRIPTEN__) && !defined(__APPLE__)
+#if !defined(__EMSCRIPTEN__) && !defined(__APPLE__) && !defined(__ANDROID__)
     if (!shot) ipc_listen();
 #endif
 
@@ -4457,24 +4464,24 @@ int main(int argc, char **argv) {
     /* keyboard only from the canvas, so HTML inputs of the host page work normally */
     SDL_SetHint(SDL_HINT_EMSCRIPTEN_KEYBOARD_ELEMENT, "#canvas");
 #endif
-#if defined(__APPLE__) && TARGET_OS_IPHONE
+#if NG_IOS
     SDL_SetHint(SDL_HINT_AUDIO_CATEGORY, "playback");          /* iOS: audio session "playback" (the sound goes on with the screen locked, with the background mode "audio") */
     SDL_SetHint(SDL_HINT_IOS_HIDE_HOME_INDICATOR, "1");
 #endif
-    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_EVENTS)) { fprintf(stderr, "SDL: %s\n", SDL_GetError()); return 1; }
+    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_EVENTS)) { NG_ERR("SDL: %s\n", SDL_GetError()); return 1; }
     gfx_window_attrs();
     int test_w = 1280, test_h = 860;                                  /* test hook: NGSID_TEST_SIZE="w,h" (whole numbers), e.g. 400,860 for a phone */
     { const char *e = getenv("NGSID_TEST_SIZE"); int a, b; if (e && sscanf(e, "%d,%d", &a, &b) == 2 && a >= 200 && b >= 200) { test_w = a; test_h = b; } }
     win = SDL_CreateWindow("ngSid", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, test_w, test_h,
                                        gfx_window_flags() | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI);
-    if (!win) { fprintf(stderr, "window: %s\n", SDL_GetError()); return 1; }
+    if (!win) { NG_ERR("window: %s\n", SDL_GetError()); return 1; }
     SDL_SetWindowMinimumSize(win, 360, 480);      /* narrow is fine: the portrait layout takes over */
     {
         SDL_Surface *ic = SDL_CreateRGBSurfaceWithFormatFrom((void *)icon_rgba, ICON_W, ICON_H, 32, ICON_W * 4,
                                                              SDL_PIXELFORMAT_RGBA32);
         if (ic) { SDL_SetWindowIcon(win, ic); SDL_FreeSurface(ic); }
     }
-#if !defined(__EMSCRIPTEN__) && !(defined(__APPLE__) && TARGET_OS_IPHONE) && !defined(NG_NET_NATIVE)
+#if !defined(__EMSCRIPTEN__) && !(NG_IOS) && !defined(NG_NET_NATIVE)
     if (!shot) update_check_start();
 #endif
 #ifdef __EMSCRIPTEN__
@@ -4492,7 +4499,7 @@ int main(int argc, char **argv) {
 #ifdef __EMSCRIPTEN__
     g_mobile = EM_ASM_INT({ return (window.matchMedia && window.matchMedia('(pointer: coarse)').matches) ? 1 : 0; });
 #endif
-#if defined(__APPLE__) && TARGET_OS_IPHONE
+#if NG_IOS
     g_mobile = 1;                                              /* iOS: the touch layout */
     SDL_AddEventWatch(ios_bg_watch, NULL);
 #endif
@@ -4501,9 +4508,9 @@ int main(int argc, char **argv) {
     SDL_zero(want);
     want.freq = g_rate; want.format = AUDIO_S16SYS; want.channels = 2; want.samples = AUDIO_SAMPLES; want.callback = audio_cb;
     g_dev = SDL_OpenAudioDevice(NULL, 0, &want, &have, 0);
-    if (!g_dev) fprintf(stderr, "audio: %s (continuing without sound)\n", SDL_GetError());
+    if (!g_dev) NG_ERR("audio: %s (continuing without sound)\n", SDL_GetError());
     else SDL_PauseAudioDevice(g_dev, 0);
-#if defined(__APPLE__) && TARGET_OS_IPHONE
+#if NG_IOS
     ios_audio_longform();                                      /* after SDL set its audio session: long-form playback, so that AirPlay 2 targets (HomePod) are offered */
     ios_media_setup();
 #endif
@@ -4511,10 +4518,13 @@ int main(int argc, char **argv) {
     mac_setup();
 #endif
 
-#if defined(__APPLE__) && TARGET_OS_IPHONE
+#if NG_IOS
     {   /* iOS: the music folder of the app (Documents/Music, visible in the Files app); the HVSC cache goes to Library/Caches */
         char dp[1024], cp[1100]; const char *h = getenv("HOME");
         if (!ios_music_dir(dp, sizeof dp)) add_path(dp, 0);
+#ifdef __ANDROID__
+        h = NULL;                                                   /* (set above) */
+#endif
         if (h && *h) { snprintf(cp, sizeof cp, "%s/Library/Caches", h); setenv("XDG_CACHE_HOME", cp, 1); }
         if (h && *h) { snprintf(cp, sizeof cp, "%s/Library/Application Support", h); setenv("XDG_CONFIG_HOME", cp, 1); }   /* favorites.txt and lastfav.txt: the top folder of the container is not writable on iOS */
     }
@@ -4543,7 +4553,7 @@ int main(int argc, char **argv) {
             add_path(dir, 0);
         }
     }
-#if defined(__APPLE__) && TARGET_OS_IPHONE
+#if NG_IOS
     g_launch_bg = ios_launched_in_background();
 #endif
     if (npl) { if (!g_launch_bg) play_index(0, first_song); }
@@ -4552,7 +4562,7 @@ int main(int argc, char **argv) {
         if (!g_launch_bg) job_start(1, fav_find(fav_last) >= 0 ? fav_last : fav[0].rel);
     }
     else if (!shot) {
-#if (defined(__APPLE__) && TARGET_OS_IPHONE) || defined(NG_NET_NATIVE)
+#if (NG_IOS) || defined(NG_NET_NATIVE)
         /* nothing to play: fetch one tune from the HVSC right away (not bundled with the app), the browser opens in the background */
         if (!g_launch_bg) job_start(1, "MUSICIANS/F/Feekzoid/A_Tribute_to_Martin_Galway.sid");
 #endif
@@ -4573,7 +4583,7 @@ int main(int argc, char **argv) {
     tune_free(g_xf_old); g_xf_old = NULL;
     tune_free(g_tune);
     gfx_shutdown();
-#if !defined(__EMSCRIPTEN__) && !defined(__APPLE__)
+#if !defined(__EMSCRIPTEN__) && !defined(__APPLE__) && !defined(__ANDROID__)
     ipc_close();
 #endif
     SDL_DestroyWindow(win);

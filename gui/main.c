@@ -3066,6 +3066,12 @@ static void draw_ui_portrait(const vis_t *vs, double t, double dt) {
             vx0 = 316;
         }
 #endif
+#ifdef __ANDROID__
+        /* Android: the volume keys of the phone do the volume; the room of the slider holds the dice (a random tune of the composers area) and the RND chip (a new random tune at the end of each tune) */
+        (void)vx0;
+        draw_dice(bx + 337, cy, 13.0f);
+        draw_rnd_chip(bx + 366, cy - 11, 38);
+#else
         float vx = bx + vx0, vw = bw - vx0 - 22 - (g_sa_r > 0 ? 30.0f : 0.0f), vyb = cy - 3;      /* (the closed Duo: narrower, clear of the rounded corner of the display) */
         rrect(vx, vyb, vw, 6, 3, alpha(FAINT, 0.4f));
         rrect(vx, vyb, 6 + (vw - 6) * g_vol, 6, 3, VC[0]);
@@ -3075,6 +3081,7 @@ static void draw_ui_portrait(const vis_t *vs, double t, double dt) {
             if (!mouse_down) vol_drag = 0;
             else { g_vol = (mx - vx) / vw; if (g_vol < 0) g_vol = 0; if (g_vol > 1) g_vol = 1; }
         }
+#endif
     }
 }
 

@@ -3011,14 +3011,15 @@ static void draw_ui_portrait(const vis_t *vs, double t, double dt) {
             cx += chip(cx, cy, "LP", VC[0], (mode & 0x10) != 0);
             cx += chip(cx, cy, "BP", VC[0], (mode & 0x20) != 0);
             cx += chip(cx, cy, "HP", VC[0], (mode & 0x40) != 0);
-            float sw = 52, sx0 = M + aw - 14 - 4 * sw;
+            const int big = (NG_IOS || g_mobile) && !NG_TV;             /* touch: larger buttons (the finger needs more than the mouse) */
+            float sw = big ? 56 : 52, th = big ? 32.0f : 20.0f, ty = big ? fy + 7 : cy - 2, fs = big ? 12.0f : 11.0f, sx0 = M + aw - 14 - 4 * sw;
             static const char *const SL[4] = { "VOICES", "NOTES", "ORB", "INFO" }; static const int SV[4] = { 0, 2, 1, 3 };
             for (int i = 0; i < 4; i++) {
                 float xx = sx0 + i * sw;
-                int on = g_orb == SV[i], hv = hit(xx, cy - 2, sw - 4, 20);
-                rrect(xx, cy - 2, sw - 4, 20, 6, on ? alpha(VC[2], 0.25f) : alpha(FAINT, hv ? 0.30f : 0.16f));
-                text(xx + (sw - 4 - text_width(SL[i], 11)) / 2, cy + 2, 11, on ? VC[2] : alpha(DIM, 0.9f), SL[i]);
-                if (clicked(xx, cy - 2, sw - 4, 20)) { g_orb = SV[i]; click = 0; }
+                int on = g_orb == SV[i], hv = hit(xx, ty, sw - 4, th);
+                rrect(xx, ty, sw - 4, th, big ? 8 : 6, on ? alpha(VC[2], 0.25f) : alpha(FAINT, hv ? 0.30f : 0.16f));
+                text(xx + (sw - 4 - text_width(SL[i], fs)) / 2, ty + (th - fs) / 2 - 0.5f, fs, on ? VC[2] : alpha(DIM, 0.9f), SL[i]);
+                if (clicked(xx, ty, sw - 4, th)) { g_orb = SV[i]; click = 0; }
             }
         }
         float vuw = 130, spw = aw - vuw - M;

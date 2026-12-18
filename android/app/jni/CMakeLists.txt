@@ -1,0 +1,32 @@
+cmake_minimum_required(VERSION 3.22)
+project(ngsid C CXX)
+# the repository root (android/app/jni -> three levels up), the SDL2 sources (not kept in git: -DSDL2_SRC=... or the environment variable SDL2_SRC)
+# and the static libsidplayfp / libresidfp of android/build-lsp.sh (third_party/android/<abi>)
+get_filename_component(NG "${CMAKE_CURRENT_LIST_DIR}/../../.." ABSOLUTE)
+if(NOT SDL2_SRC)
+  set(SDL2_SRC "$ENV{SDL2_SRC}")
+endif()
+if(NOT EXISTS "${SDL2_SRC}/CMakeLists.txt")
+  message(FATAL_ERROR "SDL2_SRC must point to the SDL2 2.32 sources")
+endif()
+set(TP "${NG}/third_party/android/${ANDROID_ABI}")
+if(NOT EXISTS "${TP}/lib/libsidplayfp.a")
+  message(FATAL_ERROR "run: sh android/build-lsp.sh ${ANDROID_ABI}")
+endif()
+if(NOT EXISTS "${NG}/build/version.h")
+  execute_process(COMMAND make build/version.h WORKING_DIRECTORY "${NG}")
+endif()
+add_subdirectory("${SDL2_SRC}" sdl2)
+set(LSPSRV "${NG}/third_party/libsidplayfp-3.1.2/src")
+set(INC "${NG}" "${NG}/gui" "${NG}/lsp" "${NG}/build" "${SDL2_SRC}/include"
+  "${LSPSRV}" "${LSPSRV}/sidplayfp" "${LSPSRV}/builders/residfp-builder" "${LSPSRV}/builders/residfp-builder/residfp"
+  "${TP}/rfp/include" "${TP}/lsp" "${TP}/lsp/src" "${TP}/lsp/src/sidplayfp" "${TP}/lsp/src/builders/residfp-builder/residfp")
+add_library(main SHARED
+  "${NG}/gui/main.c" "${NG}/gui/hvsc.c" "${NG}/gui/gfx_gl.c" "${NG}/gui/android_glue.c"
+  "${NG}/psid.c" "${NG}/ngsid.c"
+  "${NG}/lsp/engine.cpp" "${NG}/lsp/ngsid-emu.cpp" "${NG}/lsp/ngsid-builder.cpp")
+target_include_directories(main PRIVATE ${INC})
+target_compile_options(main PRIVATE -w -O2)
+target_compile_definitions(main PRIVATE _GNU_SOURCE=1 HAVE_CONFIG_H NG_NET_NATIVE=1)
+set_target_properties(main PROPERTIES CXX_STANDARD 14 C_STANDARD 99)
+target_link_libraries(main SDL2 "${TP}/lib/libsidplayfp.a" "${TP}/lib/libresidfp.a" GLESv3 log android m)

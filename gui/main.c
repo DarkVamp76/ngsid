@@ -1609,13 +1609,13 @@ static void draw_voice(int v, float x, float y, float w, float h, const vis_t *v
     set_additive(0);
     polyline(pts, NP, 1.5f, 3.0f, mix(lc, C(1, 1, 1, 1), 0.35f));
     /* envelope */
-    float ey = y + h - 22, ew = w - 32 - 70;
+    float ey = y + h - 15, ew = w - 32 - 70;                       /* below the scope (it ends at y + 192) */
     rrect(x + 16, ey, ew, 6, 3, alpha(FAINT, 0.35f));
     float lvl = vs->running ? vi->level / 127.0f : 0;
     if (lvl > 0.005f) rrect(x + 16, ey, ew * lvl < 6 ? 6 : ew * lvl, 6, 3, alpha(muted ? FAINT : vc, 0.95f));
     static const char *ST[4] = { "ATTACK", "DECAY", "HOLD", "RELEASE" };
     const char *st = (vi->level == 0 && !(vi->ctrl & 1)) ? "OFF" : ST[vi->state & 3];
-    text_right(x + w - 16, ey - 5, 11, alpha(DIM, 0.9f), st);
+    text_right(x + w - 16, ey - 3, 11, alpha(DIM, 0.9f), st);
     /* mute overlay */
     if (muted) {
         rrect(x, y, w, h, 14, C(0.03f, 0.04f, 0.07f, 0.55f));

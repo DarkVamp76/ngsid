@@ -177,3 +177,4 @@ void engine_apply_filter(engine *e)
     for (unsigned i = 0; i < e->builder->count(); i++) e->builder->chipAt(i)->applyFilter();
 }
 void engine_set_write_tap(engine_write_cb cb, void *user) { libsidplayfp::NgSid::setWriteTap(cb, user); }
+void engine_set_thread_tap(engine_write_cb cb, void *user) { libsidplayfp::NgSid::setThreadTap(cb, user); }

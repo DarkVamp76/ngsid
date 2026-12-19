@@ -50,6 +50,8 @@ void engine_apply_filter(engine *e);
  * Called from the thread that renders; cb = NULL switches it off. */
 typedef void (*engine_write_cb)(void *user, int chip, uint8_t reg, uint8_t val, uint64_t cycle);
 void engine_set_write_tap(engine_write_cb cb, void *user);
+/* The same for the calling thread only, replacing the global tap on that thread: a second engine that runs ahead on a worker thread (see gui/u64.inc) does not disturb the one that plays. */
+void engine_set_thread_tap(engine_write_cb cb, void *user);
 
 /* Library version string. */
 const char *engine_version(void);

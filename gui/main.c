@@ -379,7 +379,7 @@ static void audio_cb(void *ud, Uint8 *stream, int len) {
     while (frames > 0) {
         tune_t *t = g_tune;
         if (u64_hold) was_hold = 1;
-        else if (was_hold) { was_hold = 0; lead_left = u64_on && !u64_direct ? (int)((int64_t)(u64_lead_ms + (t && t->info.rsid ? u64_lead_rsid : 0)) * g_rate / 1000) : 0; }     /* the machine already plays: the display catches up */
+        else if (was_hold) { was_hold = 0; lead_left = u64_on && (!u64_direct || u64_runner_job) ? (int)((int64_t)(u64_lead_ms + (t && t->info.rsid ? u64_lead_rsid : 0)) * g_rate / 1000) : 0; }     /* the machine already plays: the display catches up */
         if (lead_left < 0 && u64_on && !g_paused) {           /* negative lead: the display starts later than the answer */
             int w = -lead_left < frames ? -lead_left : frames;
             memset(out, 0, (size_t)w * 4); out += w * 2; frames -= w; lead_left += w;

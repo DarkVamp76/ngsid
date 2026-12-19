@@ -2221,7 +2221,14 @@ static void draw_options(void) {
             snprintf(toast_txt, sizeof toast_txt, u64_dir_want ? "Disco mode on: real chips, LEDs blink" : "Disco mode off"); toast_t = 2.5f;
 #endif
             if (u64_started_ok()) { u64_dir_setup(); if (cur >= 0) play_index(cur, cur_song); }       /* the tune starts again in the new way */
+            if (u64_dir_want) u64_stat_start();                                                          /* measure the link once more */
         }
+#ifndef U64_NODIRECT
+        if (u64_dir_want && u64_link_ms > U64_LINK_SLOW) {                                              /* the direct mode needs a steady link */
+            char hb[160]; snprintf(hb, sizeof hb, "Slow link (%d ms): Disco mode needs a LAN cable, the C64U WLAN is too unsteady", u64_link_ms);
+            fit_text(hb, W - 52, 12); text(px + 26, ry + 34, 12, WARN, hb);
+        }
+#endif
     }
 #if NG_IOS
     text(px + 26, py + H - 38, 12, FAINT, "Tap the field to type the address, Return keeps it");
@@ -4550,6 +4557,7 @@ int main(int argc, char **argv) {
     if (getenv("NGSID_TEST_INFO")) g_orb = 3;                       /* test hook: start with the info view */
     if (getenv("NGSID_TEST_OPTIONS")) opt_show(0);                  /* test hook: the options menu open */
     tm_start();
+    if (getenv("NGSID_TEST_LINKHINT")) { u64_on = 1; u64_dir_want = 1; u64_link_ms = atoi(getenv("NGSID_TEST_LINKHINT")); opt_open = 1; }       /* test hook: SETUP with Disco mode on and a measured link time */
     if (getenv("NGSID_TEST_U64BADGE")) u64_on = 1;                  /* test hook: the C64 Ultimate badge without a machine (no worker: nothing is sent) */
     if (getenv("NGSID_TEST_TOGGLE")) fav_toggle(getenv("NGSID_TEST_TOGGLE"));   /* test hook: favorite on / off for this HVSC path at the start */
     if (getenv("NGSID_TEST_CTX") && nfav) { snprintf(ctx_rel, sizeof ctx_rel, "%s", fav[atoi(getenv("NGSID_TEST_CTX")) % nfav].rel); ctx_on = 1; ctx_x = 60; ctx_y = 60; }   /* test hook: the open context menu */

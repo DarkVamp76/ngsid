@@ -55,6 +55,8 @@ static volatile int u64_lead_rsid = -330;  /* RSID tunes are started as programs
 static volatile int u64_hold;              /* 1 from handing a tune over until the machine has answered: the local engine waits, so the display starts with the hardware */
 static volatile int u64_stat;              /* the options menu: 0 unknown, 1 asking, 2 answered, 3 not reachable */
 static char u64_stat_txt[96];              /* "C64 Ultimate, firmware 1.2.1" */
+static volatile int u64_link_ms = -1;      /* median time to connect to the machine's web port (ms): about 7 over a LAN cable, 25 and jittery over its 2.4 GHz WLAN; -1 = not measured */
+#define U64_LINK_SLOW 15                   /* above this the direct mode (every write at its musical moment, no timestamps) is heard as slowdowns */
 static volatile int u64_find;              /* the search of the network: 0 idle, 1 searching, 2 found (u64_found), 3 nothing found */
 static char u64_found[64];
 static char u64_cfgdir[900];               /* where c64u.txt lives ("" = not known) */
@@ -530,17 +532,33 @@ static int u64_info(const char *host, int conn_ms, char *txt, size_t cap) {     
     snprintf(txt, cap, "%s, firmware %s", prod, fw[0] ? fw : "?");
     return 0;
 }
+static int u64_link_measure(const char *host) {       /* median of 15 connects to the web port, 80 ms apart; -1 if too few worked */
+    int v[15], n = 0;
+    for (int i = 0; i < 15; i++) {
+        double t = u64_now_s(); u64_fd fd = u64_connect_p(host, "80", 1000);
+        if (fd != U64_BADFD) { v[n++] = (int)((u64_now_s() - t) * 1000.0 + 0.5); u64_closesock(fd); }
+        SDL_Delay(80);
+    }
+    if (n < 8) return -1;
+    for (int i = 1; i < n; i++) for (int k = i; k > 0 && v[k - 1] > v[k]; k--) { int x = v[k]; v[k] = v[k - 1]; v[k - 1] = x; }
+    return v[n / 2];
+}
 static int u64_stat_thread(void *arg) {
     char *host = (char *)arg, txt[96] = "";
     int rc = u64_info(host, 2500, txt, sizeof txt);
     if (!strcmp(host, u64_host)) { snprintf(u64_stat_txt, sizeof u64_stat_txt, "%s", rc ? "" : txt); u64_stat = rc ? 3 : 2; }     /* only if the address is still the one asked */
+    if (!rc) {
+        int ms = u64_link_measure(host);
+        if (!strcmp(host, u64_host)) u64_link_ms = ms;
+        NG_ERR("C64 Ultimate link: median connect time %d ms (a cable gives about 7, WLAN 25 and more)\n", ms);
+    }
     free(host);
     return 0;
 }
 static void u64_stat_start(void) {                                                    /* asks the machine at u64_host who it is */
     if (!u64_host[0]) { u64_stat = 0; return; }
     char *h = strdup(u64_host); if (!h) return;
-    u64_stat = 1;
+    u64_stat = 1; u64_link_ms = -1;
     SDL_Thread *t = SDL_CreateThread(u64_stat_thread, "c64u-stat", h);
     if (t) SDL_DetachThread(t); else { free(h); u64_stat = 3; }
 }
@@ -662,7 +680,7 @@ static void u64_finish(void) {
 }
 #else
 static int u64_direct, u64_dir_want, u64_dir_fell, u64_dir_overload, u64_runner_on, u64_ult_only;      /* no C64 Ultimate support in this build */
-static volatile int u64_runner_job;
+static volatile int u64_runner_job, u64_link_ms = -1;
 static const char *u64_dir_why = "";
 static void u64_dir_setup(void) {}
 static void u64_play(const uint8_t *buf, size_t len, int song, const psid_info *pi) { (void)buf; (void)len; (void)song; (void)pi; }

@@ -4472,6 +4472,10 @@ int main(int argc, char **argv) {
     /* keyboard only from the canvas, so HTML inputs of the host page work normally */
     SDL_SetHint(SDL_HINT_EMSCRIPTEN_KEYBOARD_ELEMENT, "#canvas");
 #endif
+#ifdef __ANDROID__
+    SDL_SetHint(SDL_HINT_ANDROID_BLOCK_ON_PAUSE, "0");               /* the app goes on when it is not in front (the foreground service keeps it alive) ... */
+    SDL_SetHint(SDL_HINT_ANDROID_BLOCK_ON_PAUSE_PAUSEAUDIO, "0");    /* ... and the sound too: SDL would pause the audio device with the activity otherwise */
+#endif
 #if NG_IOS
     SDL_SetHint(SDL_HINT_AUDIO_CATEGORY, "playback");          /* iOS: audio session "playback" (the sound goes on with the screen locked, with the background mode "audio") */
     SDL_SetHint(SDL_HINT_IOS_HIDE_HOME_INDICATOR, "1");

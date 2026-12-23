@@ -4430,7 +4430,11 @@ static void iter(void) {
             if (spent < period * 0.85) SDL_Delay((Uint32)((period * 0.85 - spent) * 1000));
         }
 #else
-        if (spent < 0.012) SDL_Delay((Uint32)((0.0167 - spent) * 1000));   /* in case vsync is unavailable */
+        {   /* in case vsync is unavailable: never faster than the monitor's rate (165 Hz ...), not a fixed 60 */
+            static double cap_period = 1.0 / 60.0; static int cap_n;
+            if ((cap_n++ % 120) == 0) { SDL_DisplayMode dm; int di = SDL_GetWindowDisplayIndex(win); if (di >= 0 && SDL_GetCurrentDisplayMode(di, &dm) == 0 && dm.refresh_rate >= 30 && dm.refresh_rate <= 360) cap_period = 1.0 / (double)dm.refresh_rate; else cap_period = 1.0 / 60.0; }
+            if (spent < cap_period * 0.94) SDL_Delay((Uint32)((cap_period * 0.99 - spent) * 1000));
+        }
 #endif
 #endif
     }

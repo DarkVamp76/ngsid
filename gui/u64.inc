@@ -680,7 +680,7 @@ static void u64_finish(void) {
 }
 #else
 static int u64_direct, u64_dir_want, u64_dir_fell, u64_dir_overload, u64_runner_on, u64_ult_only;      /* no C64 Ultimate support in this build */
-static volatile int u64_runner_job, u64_link_ms = -1;
+static volatile int u64_runner_job;      /* (u64_link_ms is defined above for all builds) */
 static const char *u64_dir_why = "";
 static void u64_dir_setup(void) {}
 static void u64_play(const uint8_t *buf, size_t len, int song, const psid_info *pi) { (void)buf; (void)len; (void)song; (void)pi; }
@@ -691,6 +691,7 @@ static void u64_finish(void) {}
 static void u64_stat_start(void) {}
 static void u64_find_start(void) {}
 static void u64_save_host(void) {}
+static void u64_save(void) {}               /* (main.c: the RND button calls it; the real one needs the C64 Ultimate options) */
 #endif
 static int u64_started_ok(void) {
 #if U64_OK

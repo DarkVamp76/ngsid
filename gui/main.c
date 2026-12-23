@@ -1713,7 +1713,18 @@ static void draw_notes(float x, float y, float w, float h, const vis_t *vs, floa
     const double rowf = (double)g_rate / NT_RATE;
     if (la_tune != tn || vs->frames < prev_frames) la_create(tn);              /* another tune, or the time went back (restart): a new look-ahead engine */
     prev_frames = vs->frames;
-    const double now = (double)vs->frames / rowf;                               /* the row that sounds now, with the part of it that has passed */
+    /* The audio side publishes the position once per block (10-20 ms): read as it is, the notes move in steps. A clock runs between the blocks
+     * and is pulled to the published position a little every frame (never backwards by a jump; a restart or a seek snaps). */
+    static double est_f, est_t; static uint64_t est_seen;
+    double now_f = (double)vs->frames;
+    {
+        double tc = (double)SDL_GetPerformanceCounter() / (double)SDL_GetPerformanceFrequency();
+        double dtc = est_t > 0 ? tc - est_t : 0; if (dtc < 0 || dtc > 0.25) dtc = 0; est_t = tc;
+        if (!vs->running || est_seen == 0 || fabs(now_f - est_f) > 0.3 * (double)g_rate) est_f = now_f;
+        else { est_f += dtc * (double)g_rate; est_f += (now_f - est_f) * fmin(1.0, dtc * 12.0); }
+        est_seen = 1; if (vs->running) now_f = est_f;
+    }
+    const double now = now_f / rowf;                                            /* the row that sounds now, with the part of it that has passed */
     const uint64_t target = (uint64_t)((now + LA_ROWS) * rowf);
     la_advance(target, 10.0);
     if (la_e && la_frames + (uint64_t)(2 * rowf) < target) text_right(x + w - 18, y + 10, 11, DIM, "reading ahead ...");

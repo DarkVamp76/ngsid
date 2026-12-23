@@ -3511,9 +3511,15 @@ static void draw_ui(const vis_t *vs, double t, double dt) {
         cx += 10;
         text(cx, cy + 1, 12, DIM, "CUTOFF");
         cx += 56;
-        rrect(cx, cy + 7, 120, 6, 3, alpha(FAINT, 0.35f));
-        rrect(cx, cy + 7, 6 + 114.0f * cutoff / 2047.0f, 6, 3, VC[1]);
-        cx += 130;
+        float cbw = 120;      /* the cutoff bar gives way when the strip is narrow: the left group must end before the view switch */
+        {
+            float sx_sw = ax + aw - 18 - 130 - 4 * 54, rest = chip_w("V1") + chip_w("V2") + chip_w("V3") + 10 + 62 + 50 + 10;
+            float room = sx_sw - 12 - cx - rest;
+            if (room < cbw) cbw = room < 24 ? 24 : room;
+        }
+        rrect(cx, cy + 7, cbw, 6, 3, alpha(FAINT, 0.35f));
+        rrect(cx, cy + 7, 6 + (cbw - 6) * cutoff / 2047.0f, 6, 3, VC[1]);
+        cx += cbw + 10;
         char b[32];
         snprintf(b, sizeof b, "RES %d", res);
         text(cx, cy + 1, 12, DIM, b);
@@ -3526,10 +3532,10 @@ static void draw_ui(const vis_t *vs, double t, double dt) {
             static const char *const SL[4] = { "VOICES", "NOTES", "ORB", "INFO" }; static const int SV[4] = { 0, 2, 1, 3 };
             for (int i = 0; i < 4; i++) {
                 float xx = sx0 + i * sw;
-                int on = g_orb == SV[i], hv = hit(xx, cy - 2, sw - 4, 20);
-                rrect(xx, cy - 2, sw - 4, 20, 6, on ? alpha(VC[2], 0.25f) : alpha(FAINT, hv ? 0.30f : 0.16f));
-                text(xx + (sw - 4 - text_width(SL[i], 11)) / 2, cy + 2, 11, on ? VC[2] : alpha(DIM, 0.9f), SL[i]);
-                if (clicked(xx, cy - 2, sw - 4, 20)) { g_orb = SV[i]; click = 0; }
+                int on = g_orb == SV[i], hv = hit(xx, cy, sw - 4, 20);      /* same row as the chips (y = cy, 20 high) */
+                rrect(xx, cy, sw - 4, 20, 6, on ? alpha(VC[2], 0.25f) : alpha(FAINT, hv ? 0.30f : 0.16f));
+                text(xx + (sw - 4 - text_width(SL[i], 11)) / 2, cy + 4, 11, on ? VC[2] : alpha(DIM, 0.9f), SL[i]);
+                if (clicked(xx, cy, sw - 4, 20)) { g_orb = SV[i]; click = 0; }
             }
         }
         float rx = ax + aw - 18;

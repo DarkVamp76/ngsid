@@ -545,13 +545,17 @@ static int64_t nt_rowid[NT_ROWS];                                      /* the ab
 static int nt_pnote[9], nt_pgate[9], nt_pnoise[9];
 static engine *la_e; static tune_t *la_tune; static int la_ncols; static uint64_t la_frames; static int64_t la_next_row;
 static void la_destroy(void) { if (la_e) engine_destroy(la_e); la_e = NULL; la_tune = NULL; la_frames = 0; la_next_row = 0; }
+static void la_tap_mute(void *ud, int chip, uint8_t reg, uint8_t val, uint64_t cyc) { (void)ud; (void)chip; (void)reg; (void)val; (void)cyc; }
+/* the look-ahead engine of the NOTES view runs on this (the main) thread: its register writes must not reach the global write tap, which sends the playing engine's writes to the C64 Ultimate (they came twice, the second stream ahead of the real one) */
 static int la_create(tune_t *t) {
     la_destroy();
     if (!t || !t->e || !t->buf) return -1;
     ngsid_config cfg = g_cfg; cfg.pal = t->pal; cfg.stereo = 1; cfg.sample_rate = g_rate;
     engine_opts eo; eo.pal_override = g_pal_override; eo.sid_model = g_sid_model;
     char emsg[160] = "";
+    engine_set_thread_tap(la_tap_mute, NULL);
     la_e = engine_create(t->buf, t->len, t->song, g_rate, &cfg, &eo, emsg, sizeof emsg);
+    engine_set_thread_tap(NULL, NULL);
     if (!la_e) return -1;
     la_tune = t; la_ncols = 3 * (int)(engine_sid_count(la_e) > 3 ? 3 : engine_sid_count(la_e)); la_frames = 0; la_next_row = 0;
     memset(nt_cells, 0, sizeof nt_cells); memset(nt_pnote, 0, sizeof nt_pnote); memset(nt_pgate, 0, sizeof nt_pgate); memset(nt_pnoise, 0, sizeof nt_pnoise);
@@ -583,13 +587,15 @@ static void la_advance(uint64_t target, double budget_ms) {
     static int16_t raw[NGSID_BLOCK * 2];
     const double rowf = (double)g_rate / NT_RATE;
     const Uint64 t0 = SDL_GetPerformanceCounter();
+    if (la_e) engine_set_thread_tap(la_tap_mute, NULL);
     while (la_e && la_frames < target) {
         while ((double)la_next_row * rowf <= (double)la_frames) { la_sample(la_next_row); la_next_row++; }
         size_t n = engine_render(la_e, raw, NGSID_BLOCK);
-        if (!n || engine_error(la_e)) { la_destroy(); return; }
+        if (!n || engine_error(la_e)) { la_destroy(); break; }
         la_frames += n;
         if ((double)(SDL_GetPerformanceCounter() - t0) * 1000.0 / (double)SDL_GetPerformanceFrequency() > budget_ms) break;
     }
+    engine_set_thread_tap(NULL, NULL);
 }
 
 static void tune_free(tune_t *t) {
